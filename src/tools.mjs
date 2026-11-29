@@ -55,6 +55,14 @@ export const TOOL_DEFS = [
         type: "string", enum: store.PHASES,
         description: "Where you are in it — declared, never inferred. Omit it rather than guess.",
       },
+      waitingFor: {
+        type: "string",
+        description: "What a promised message will contain (B-276): a case-insensitive substring " +
+          "(`|`-separated alternatives) that a BROADCAST entry matching it wakes you on, whatever " +
+          "its type — declare it when you arm a wait for something another session was asked to " +
+          "post. It does not outrank a sender's `quiet`. Ages out with the focus (4 h); `\"\"` " +
+          "clears it; a full re-declaration without it drops it.",
+      },
     }),
   },
   {
@@ -256,10 +264,14 @@ export function createMcpServer(identify) {
           // No `text` at all is a QUERY, not a clear — clearing is `text: ""`. An agent calling
           // `focus` to see what it declared may not thereby erase it.
           // …and a `phase` on its own is a DECLARATION, not a query: it re-states the standing
-          // sentence with a new phase. Only a call with neither reads.
-          out = a.text === undefined && a.phase === undefined
+          // sentence with a new phase. Only a call with neither reads. `waitingFor` is the same
+          // kind of on-its-own declaration (B-276): the wait a seat arms a `sac wait` for.
+          out = a.text === undefined && a.phase === undefined && a.waitingFor === undefined
             ? (store.getFocus(agent) || { agent, focus: null })
-            : store.setFocus({ agent, text: a.text, files: a.files, phase: a.phase })
+            : store.setFocus({ agent, text: a.text, files: a.files, phase: a.phase,
+              // `null` from a JSON client means "not sent" — the store's line is undefined
+              // (keep the standing wait) versus "" (clear it), same as the CLI's takeFlag.
+              waitingFor: a.waitingFor ?? undefined })
           break
         case "alias": {
           if (a.remove) { out = store.removeAlias(a.name); break }

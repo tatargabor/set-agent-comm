@@ -101,7 +101,7 @@ const USAGE = {
   rooms: "sac rooms [--archived] | --archive <room> [--force] | --restore <room>   the rooms, and how far each reaches",
   admin: "sac admin                           the operator's live view (Tab panes · ↵ open · / search · ? keys)",
   send: 'sac send [<room>] <type> "text" [--to <seat|project>[,…]] [--re <ts>] [--quiet]   (the room may be left out when --to names a seat; --quiet: a FACT/ANSWER closer that wakes nobody)',
-  focus: 'sac focus ["what you are on"] [--files a,b] [--phase explore|plan|apply|verify|blocked]   · no args reads it back · --files is shown to the others and the letterbox AS WRITTEN — a glob stays text, nothing matches against it',
+  focus: 'sac focus ["what you are on"] [--files a,b] [--phase explore|plan|apply|verify|blocked] [--waiting-for "words"]   · no args reads it back · --files is shown to the others and the letterbox AS WRITTEN — a glob stays text, nothing matches against it · --waiting-for is a substring a broadcast may contain to wake you (B-276): declare it when you arm a wait for a promised message, "" clears it, it ages out with the focus (4 h)',
   inbox: "sac inbox <room> [--mine]           new messages from others (marks them read) · --mine: entries addressed elsewhere as one line each",
   peek: "sac peek <room> [--mine]            the same, without moving the cursor",
   dm: "sac dm <seat|name|project>          a room of two with that seat — or, for a project, the room between the two projects",
@@ -529,18 +529,24 @@ try {
       // broadcast entries in two days becomes a field they can read.
       const { value: files, rest: afterFiles } = takeFlag(rest, "--files")
       const { value: phase, rest: afterPhase } = takeFlag(afterFiles, "--phase")
+      const { value: waitingFor, rest: afterWait } = takeFlag(afterPhase, "--waiting-for")
+      // `takeFlag` says "absent" as `null`; the store's line is `undefined` (not passed — keep
+      // the standing wait) versus `""` (passed empty — clear it), so null may not cross it.
+      const waiting = waitingFor ?? undefined
       // `--json` is accepted and does nothing: this command has always printed JSON, and a caller
       // that spells the flag out deserves the same answer rather than an error about a flag that
       // describes what it already does. Anything else stops — same rule as `agents` above.
-      const args = afterPhase.filter(a => a !== "--json")
+      const args = afterWait.filter(a => a !== "--json")
       const unknown = args.find(a => a.startsWith("--"))
       if (unknown) throw new Error(`focus: unknown flag '${unknown}' — usage: ${USAGE.focus}`)
       // Nothing at all is a READ. A `--phase` on its own is not: it re-declares the standing
       // sentence with a new phase, which is the common case — the phase turns over several times
       // inside one piece of work, and making somebody retype the sentence to say so means the
-      // phase stops being said at all.
-      if (!args.length && phase == null) { json(store.getFocus(ME) || { agent: ME, focus: null }); break }
-      json(store.setFocus({ agent: ME, text: args.length ? args.join(" ") : undefined, files, phase }))
+      // phase stops being said at all. `--waiting-for` alone is the same kind of re-declaration:
+      // the seat that arms a long `sac wait` says what it waits for, not something new about its
+      // scope (B-276 — a broadcast FACT naming the waited-for words then wakes it).
+      if (!args.length && phase == null && waiting == null) { json(store.getFocus(ME) || { agent: ME, focus: null }); break }
+      json(store.setFocus({ agent: ME, text: args.length ? args.join(" ") : undefined, files, phase, waitingFor: waiting }))
       break
     }
     case "prune": {
@@ -1333,13 +1339,31 @@ try {
       // suppresses a LEDGER LINE, not a delivery: losing it on restart costs one duplicate
       // statistic, while the entry itself is still unread and still announced normally.
       const heldSaid = new Set()
+      const unreadableSaid = new Set()
       const ARMED_AT = Date.now()
       const ARM_GRACE_MS = Number(process.env.SET_AGENT_ARM_GRACE_MS ?? 60_000)
       const check = async () => {
         watched = roomsNow()
         for (const room of watched) {
           arm(room)                              // a room joined since the last check is new here
-          const r = store.inbox({ room, agent: ME, advance: false })
+          // ⚠ A WATCH DOES NOT DIE ON A ROOM IT CANNOT READ (set-core B-279, measured
+          // 2026-11-29): a pair room of two other seats reached this list once — a send into it
+          // registered it for the sender — and the very first `inbox` threw on `assertMayRead`,
+          // exit 1, the seat stranded with no watch and no message. `wakingRooms` keeps such
+          // rooms out now and `send` no longer registers them; this catch is the belt to that
+          // brace for any path still holding one (a room named on the command line, a record
+          // from before the fix). Said once per room on STDERR — a notification it is not.
+          let r
+          try {
+            r = store.inbox({ room, agent: ME, advance: false })
+          } catch (e) {
+            if (!/is not one of them/.test(String(e.message))) throw e
+            if (!unreadableSaid.has(room)) {
+              unreadableSaid.add(room)
+              console.error(`[set-agent-comm] not watching '${room}': ${e.message}`)
+            }
+            continue
+          }
           // ⚠ AN ENTRY THE SENDER ALREADY RANG IS NOT ANNOUNCED AGAIN (native-doorbell). The ring
           // reached this session through its own inbox socket; a second announcement would be the
           // `announced → blocked` duplicate of 2026-08-27 in a new costume.

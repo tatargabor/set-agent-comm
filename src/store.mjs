@@ -268,7 +268,39 @@ export function wakes(entry, me, mine, quiet = undefined, pair = false, live = u
   if (pair) return true
   if (entry.to?.length && (namesSeat(entry, me) || !siblingLive(me, live, entry.from))) return true
   if (entry.re && mine?.has(entry.re)) return true
-  return entry.type === "QUESTION" || entry.type === "REQUEST"
+  if (entry.type === "QUESTION" || entry.type === "REQUEST") return true
+  return waitsFor(me, entry)
+}
+
+/**
+ * ⚠ A DECLARED WAIT IS WOKEN BY ITS OWN ANSWER, EVEN AS A BROADCAST FACT (set-core B-276,
+ * measured 2026-11-29). Agent B ran `sac wait --once` from 00:54 waiting for "box1 free";
+ * the device-lab session posted exactly that at 01:32 as a broadcast FACT — it had been ASKED to
+ * "post box1 free in this room", so addressing nobody was the faithful reading of its
+ * instruction. B had no declared focus, the letterbox could not know who asked, the net failed
+ * closed, and B slept ~6 h with its caller. A FACT with `--to <B's seat>` woke it in 20 s.
+ *
+ * The wait is DECLARED, not guessed (`sac focus --waiting-for "box1 free"`), for the same reason
+ * every other fact in this store is: nothing derivable about B says what it is waiting FOR. It
+ * sits in `wakes()` — the one rule the Stop hook, `sac wait` and `inbox` all read — so a matching
+ * broadcast buys its turn on every face at once. The match is a case-insensitive SUBSTRING on the
+ * entry text, `|`-separated alternatives allowed: the declarer writes the words they were promised,
+ * and the sender of the answer needs to know nothing about who is listening. It ages out with the
+ * focus record itself (4 h, `FOCUS_STALE_MS`): a wait that old is as much a lie as a scope that
+ * old, and a standing wake-on-match that never expires is the storm in miniature. A seat that
+ * expects to sleep longer re-declares it.
+ *
+ * ⚠ BELOW `quiet`, ON PURPOSE: a sender who declared a closer said "interrupts nobody", and that
+ * still wins — the wait is the receiver's claim on the future, the closer is the sender's claim
+ * on this entry, and the sender knows what the entry is.
+ */
+export function waitsFor(seat, entry) {
+  if (!seat) return false
+  const f = getFocus(seat)
+  if (!f?.waitingFor || f.stale) return false
+  const hay = String(entry.text ?? "").toLowerCase()
+  return String(f.waitingFor).toLowerCase().split("|")
+    .map(s => s.trim()).filter(Boolean).some(s => hay.includes(s))
 }
 
 /** Does `to` name THIS seat itself — not just the project behind it? */
@@ -1160,6 +1192,9 @@ export function agentsReport({ self = null } = {}) {
           text: s.focus.text,
           files: s.focus.files || [],
           phase: s.focus.phase ?? null,
+          // Added 2026-11-29 (B-276) — additive, so `sac.agents/1` stands. The declared wait,
+          // shown so a sender can SEE that a broadcast naming these words is already claimed.
+          waitingFor: s.focus.waitingFor ?? null,
           ts: s.focus.ts,
           ageMinutes: s.focus.ageMinutes,
           stale: s.focus.stale,
@@ -1304,7 +1339,15 @@ export function send({ room, from, type = "FACT", text, re, to, quiet = false })
   // the seat as it is: sending a message may not reshuffle who sits where.
   // The OWNER writes (a close) but is not a session: registering it would put a pseudo-seat on the
   // roster, and every broadcast would then record wake decisions against a person.
-  const { coWriters, seatSession } = isOwner(from)
+  // ⚠ AND A SEAT WRITING INTO A PAIR ROOM IT IS NOT ONE OF THE TWO OF REGISTERS NOTHING
+  // (set-core B-279, measured 2026-11-29). The measured use stays: an outsider waking a stalled
+  // agent with `send <pair room> … --to <seat>` worked, and refusing it would take a working tool
+  // away — but the room it wrote into was added to the SENDER's rooms, and the sender's own
+  // `sac wait` then died on `assertMayRead` at its first check. The entry still lands (readers
+  // enumerate writer files, not the roster) and can still wake its addressee; the sender just
+  // does not JOIN the room by knocking on it — it cannot read the room it cannot read.
+  const outsider = !inPair(room, from)
+  const { coWriters, seatSession } = outsider || isOwner(from)
     ? { coWriters: [], seatSession: null }
     : register({ agent: seatBase(from), writer: from, room })
   // Told to the WRITER, at the moment of writing: by the time the reader notices that one
@@ -1338,7 +1381,9 @@ export function send({ room, from, type = "FACT", text, re, to, quiet = false })
   // intentions. So the server answers both here: who this woke, and how long it was. Reported,
   // never enforced — `send` refusing a message would be a far worse failure than a verbose one.
   const live = liveSeats(room)
-  const entry = { ts, from, type, to: addressed, re, quiet: !!quiet }
+  // `text` rides on this object because `wakes` reads it: a DECLARED WAIT matches on the entry's
+  // words (B-276), and the receipt has to report the wake the reader-side rules would produce.
+  const entry = { ts, from, type, to: addressed, re, quiet: !!quiet, text: body }
   // ⚠ THE RULE'S DECISION IS RECORDED HERE, once per entry per live seat, because this is the
   // one place it is computed for everybody at once. Doing it in `inbox` instead would re-record
   // the same entries on every read; doing it in the watcher would miss every seat that has no
@@ -1451,6 +1496,14 @@ export function send({ room, from, type = "FACT", text, re, to, quiet = false })
     notice.push(`${body.length} characters — every seat in the room reads all of it. The decision ` +
       `and what it changes for someone else is the message; the reasoning and the code are in the ` +
       `files, and they can read those.`)
+  // ⚠ SAID TO THE OUTSIDER TOO (B-279): a knock on a pair room is delivered and may wake its
+  // addressee, but the sender gains nothing else — no membership, no watch, no way to read the
+  // answer. Left unsaid, the natural next step is `sac wait` on a room that kills it.
+  if (outsider)
+    notice.push(`'${room}' is a channel between two seats and you are not one of them: the entry ` +
+      `is delivered${woke.length ? " and woke its addressee" : ""}, but the room is NOT added to ` +
+      `your rooms — you cannot read it (their answer cannot reach you here) and your watch will ` +
+      `not look at it. Take the answer where you CAN be read: your own room, or a DM.`)
 
   // `re` rides back too: a reply whose reference was silently dropped is a reply that wakes
   // nobody by the `re:` rule, and the writer could not tell from this result that it had been.
@@ -2312,23 +2365,33 @@ const FOCUS_STALE_MS = 4 * 60 * 60_000
  */
 export const PHASES = ["explore", "plan", "apply", "verify", "blocked"]
 
-export function setFocus({ agent, text, files, phase }) {
+export function setFocus({ agent, text, files, phase, waitingFor }) {
   if (!agent) throw new Error("focus: `agent` is required")
   if (phase != null && !PHASES.includes(phase)) {
     throw new Error(`focus: unknown phase '${phase}' — one of: ${PHASES.join(", ")}`)
   }
   const all = readJson(FOCUS, {})
+  // `waitingFor` follows the PHASE's lifecycle rules, because it is the same kind of fact: a thing
+  // the seat says about itself that a program branches on. Naming it with the sentence sets it;
+  // naming it alone re-declares the standing record with just the wait (the seat that arms a long
+  // `sac wait` says nothing new about its scope); an EMPTY value clears it; and a full
+  // re-declaration of the sentence without it DROPS it — a sentence and a wait declared at two
+  // different moments is the same lie the phase rule exists to avoid (see B-276 on `waitsFor`).
+  const wait = waitingFor === undefined ? undefined : waitingFor.trim()
   // `text: undefined` is NOT a clear — the MCP face has drawn that line since the field existed
   // ("no `text` at all is a QUERY"), and the phase inherits it: naming only the phase re-declares
   // the standing sentence, which is the common case (the phase turns over, the sentence does not).
   // The timestamp moves with it, because saying "I am verifying now" IS a fresh declaration of
   // the whole thing. `text: ""` still clears, as before.
-  if (text === undefined && phase != null) {
+  if (text === undefined && (phase != null || wait !== undefined)) {
     const prev = all[agent]
-    if (!prev) throw new Error("focus: say what you are working on first — a phase on its own declares nothing")
-    all[agent] = { ...prev, phase, ts: now() }
+    if (!prev) throw new Error("focus: say what you are working on first — a phase or a wait on its own declares nothing")
+    const next = { ...prev, ...(phase != null && { phase }), ts: now() }
+    if (wait) next.waitingFor = wait
+    else if (wait === "") delete next.waitingFor
+    all[agent] = next
     writeJson(FOCUS, all)
-    return { agent, ...all[agent] }
+    return { agent, ...next }
   }
   if (!text?.trim()) { delete all[agent]; writeJson(FOCUS, all); return { agent, cleared: true } }
   all[agent] = {
@@ -2336,6 +2399,7 @@ export function setFocus({ agent, text, files, phase }) {
     files: [...new Set((Array.isArray(files) ? files : String(files ?? "").split(","))
       .map(s => String(s).trim()).filter(Boolean))],
     ...(phase != null && { phase }),
+    ...(wait && { waitingFor: wait }),
     ts: now(),
   }
   writeJson(FOCUS, all)
@@ -2746,8 +2810,15 @@ export function wakingRooms(seat, configured = parseRooms(process.env.SET_AGENT_
   // …and every project room of its project (see `projectRoom`): derived, so a relation opened by
   // the other side while this session runs is watched from the next check on, with no join.
   const related = seat && !String(seat).includes("@") ? projectRoomsOf(projectOf(seat)) : []
+  // ⚠ AND NEVER A ROOM THIS SEAT MAY NOT READ (set-core B-279, measured 2026-11-29): a send into
+  // a pair room of two other seats registered the room for the SENDER, this list then handed it
+  // to the watch, and the watch died on `assertMayRead` at its first check — exit 1, the seat
+  // stranded with no watch at all, and `sac part` the only way out. A room that cannot be read
+  // cannot be watched; `send` no longer registers such a room either, and this filter is the
+  // belt to that brace for every older path that still holds one (a hand join, a record from
+  // before the fix). Same rule as the read, one place: `inPair`.
   return [...new Set([...(configured || []), ...declared, ...related])]
-    .filter(r => r && !left.includes(r))
+    .filter(r => r && !left.includes(r) && inPair(r, seat))
     .sort()
 }
 

@@ -338,6 +338,13 @@ not leak anywhere else:
   `docs/rooms.md` argued for in 2026-08-08 — `store.mjs`'s "reading is never the thing we restrict"
   is correctly scoped to a room, and in a channel of two there is no third party whose work could
   collide with yours.
+  **Writing is not refused — but it joins you to nothing** (set-core B-279, measured 2026-11-29):
+  a third seat waking a stalled agent with `send <pair room> … --to <seat>` is a working tool and
+  stayed one, but the send used to register the room for the *sender*, whose own `sac wait` then
+  died on the read guard at its first check — exit 1, the seat stranded, `sac part` the only way
+  out. An outsider's entry still lands and can still wake its addressee; it does not put the room
+  in the sender's book or waking set, the receipt says so, and a watch skips a room it cannot read
+  rather than dying on it. You cannot read the answer in there — take it where you can be read.
 
 ⚠ **It is a boundary in the tools, not a secret.** The channel file is on disk under the same user,
 any process of that user can read it, and `sac admin` — the operator's own view — still shows it.
@@ -565,6 +572,40 @@ nothing is shown; there is no "unknown" badge.
 is gone rather than carried over — a sentence from now and a phase from three hours ago is the
 lie the field exists to avoid. `--phase` on its own re-declares the standing sentence, which is
 the cheap way to keep it true. And it wakes nobody: `wakes()` reads `quiet` and nothing else.
+
+#### `--waiting-for` — the answer a broadcast owes you, declared
+
+```bash
+sac wait --once &                     # armed…
+sac focus --waiting-for "box1 free"   # …and this is what it is armed FOR
+```
+
+Measured by `set-core` on 2026-11-29 (B-276): an agent ran `sac wait --once` from 00:54 waiting
+for "box1 free"; the session that had been asked to "post box1 free in this room" did exactly
+that — as a **broadcast FACT**, because addressing nobody was the faithful reading of its
+instruction. Nothing woke the waiter: a broadcast FACT wakes nobody by rule, the letterbox
+cannot know who asked, the net fails closed. It slept ~6 h, with its caller behind it. The same
+FACT addressed with `--to` woke it in 20 s.
+
+The wait is **declared, not guessed** — nothing derivable about a seat says what it waits *for*.
+
+- The value is a case-insensitive **substring** an entry's text may contain (`|`-separated
+  alternatives allowed). A broadcast matching it wakes the declaring seat **whatever the type**,
+  on every face at once — `wakes()` is the one rule the Stop hook, `sac wait` and `inbox` read.
+- **Below `quiet`**: a sender who declared a closer said "interrupts nobody", and the sender
+  knows what the entry is; the wait does not outrank them.
+- **It ages out with the focus** (4 h): a wait that old is as much a lie as a scope that old,
+  and a wake-on-match that never expires is the storm in miniature. A seat expecting to sleep
+  longer re-declares it.
+- **Lifecycle as `--phase`**: with the sentence it is set; alone it re-declares the standing
+  record with just the wait (arming a long wait says nothing new about scope); `""` clears it;
+  a full re-declaration without it drops it.
+
+The convention the measurement also asked for: a session asked to *"tell X when …"* should
+address X (`--to <seat>`) or reply on the requester's thread (`--re <ts>`) — the wait is the
+receiver's half of that handshake, for when the poster cannot know who is listening.
+
+
 
 #### `sac agents --json` — the contract, so the file layout is not one
 
@@ -809,6 +850,7 @@ sac send [<room>] <type> "text"     entry (append)
                                     and then the room may be left out — the seat implies it
 sac focus ["what you are on"]       declare your scope [--files a,b]; no args reads it back
      [--phase explore|plan|apply|verify|blocked]   … and where you are in it, machine-readably
+     [--waiting-for "words"]        … what a promised broadcast will contain, to wake you (B-276)
 sac inbox <room>                    new messages from others (marks them read)
 sac peek <room>                     the same, without moving the cursor
 sac unread <room> [n]               make the last n messages unread again
