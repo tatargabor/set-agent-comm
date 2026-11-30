@@ -102,8 +102,8 @@ const USAGE = {
   admin: "sac admin                           the operator's live view (Tab panes · ↵ open · / search · ? keys)",
   send: 'sac send [<room>] <type> "text" [--to <seat|project>[,…]] [--re <ts>] [--quiet]   (the room may be left out when --to names a seat; --quiet: a FACT/ANSWER closer that wakes nobody)',
   focus: 'sac focus ["what you are on"] [--files a,b] [--phase explore|plan|apply|verify|blocked] [--waiting-for "words"]   · no args reads it back · --files is shown to the others and the letterbox AS WRITTEN — a glob stays text, nothing matches against it · --waiting-for is a substring a broadcast may contain to wake you (B-276): declare it when you arm a wait for a promised message, "" clears it, it ages out with the focus (4 h)',
-  inbox: "sac inbox <room> [--mine]           new messages from others (marks them read) · --mine: entries addressed elsewhere as one line each",
-  peek: "sac peek <room> [--mine]            the same, without moving the cursor",
+  inbox: "sac inbox [<room>] [--mine]         new messages from others (marks them read) — no room: every room you are in · --mine: entries addressed elsewhere as one line each",
+  peek: "sac peek [<room>] [--mine]          the same, without moving the cursor",
   dm: "sac dm <seat|name|project>          a room of two with that seat — or, for a project, the room between the two projects",
   unread: "sac unread <room> [n]               make the last n messages unread again",
   history: "sac history <room> [n]              read back",
@@ -136,7 +136,8 @@ if (cmd && (rest.includes("--help") || rest.includes("-h")) && USAGE[cmd]) {
 // a room called `--help`. Only these commands: `wait --once`, `prune --days` and `relay use`
 // legitimately lead with a flag.
 const ROOM_FIRST = new Set(["send", "inbox", "peek", "unread", "history", "watch-paths", "register", "install", "invite"])
-if (ROOM_FIRST.has(cmd) && rest[0]?.startsWith("-")) {
+if (ROOM_FIRST.has(cmd) && rest[0]?.startsWith("-") &&
+    !((cmd === "inbox" || cmd === "peek") && rest[0] === "--mine")) {
   console.error(`sac: ${cmd}: '${rest[0]}' is a flag, not a room name.\nusage: ${USAGE[cmd]}`)
   process.exit(1)
 }
@@ -496,31 +497,42 @@ try {
     case "inbox":
     case "peek": {
       const mineOnly = rest.includes("--mine")
-      const [room] = rest.filter(a => a !== "--mine")
-      if (!room) throw new Error(`usage: ${USAGE[cmd]}`)
-      const r = store.inbox({ room, agent: ME, advance: cmd === "inbox" })
-      if (!r.unread) { console.log("(no new messages)"); break }
-      // ⚠ The two commands truncate at opposite ends now (see `store.inbox`), so they cannot share
-      // one sentence: `inbox` hands back the OLDEST page and leaves the rest unread — saying
-      // "older skipped" there would describe the opposite of what happened and invite the reader
-      // to write the remainder off. `peek` still shows the newest and skips the old.
-      if (r.truncated)
-        console.log(cmd === "inbox"
-          ? `… ${r.truncated} more still unread — run \`sac inbox ${room}\` again\n`
-          : `… ${r.truncated} older skipped\n`)
-      // ⚠ `--mine` SHORTENS, IT NEVER HIDES — reported 2026-10-22 by a consumer project's session:
-      // in a busy room the entries addressed to somebody else, printed whole, buried the one that
-      // was for it. Every entry still appears (a header and its first line), because a reader who
-      // cannot see what the others agreed on is how two sessions do the same work twice
-      // (`store.inbox`); the cursor moves exactly as without the flag, and `history` has them whole.
-      let shortened = 0
-      for (const m of r.messages) {
-        if (!mineOnly || m.forMe !== false) { console.log(fmt(m)); continue }
-        shortened++
-        const first = m.text.split("\n").find(l => l.trim()) || ""
-        console.log(`${fmt({ ...m, text: "" }).trimEnd()}\n${first.length > 160 ? `${first.slice(0, 160)}…` : first}\n`)
+      const [named] = rest.filter(a => a !== "--mine")
+      // No room: EVERY room that can wake this seat (the rooms `store.inboxAll` reads), each under its own
+      // heading. Measured 2026-11-30: a woken session looped `sac inbox <room>` over a hand-written
+      // list without its seat DMs, missed the entry it was woken for, and the Stop hook announced
+      // it again six minutes later — one entry, two turns.
+      const rooms = named ? [named] : store.wakingRooms(ME)
+      if (!rooms.length) throw new Error(`you are in no room — usage: ${USAGE[cmd]}`)
+      let any = false
+      for (const room of rooms) {
+        const r = store.inbox({ room, agent: ME, advance: cmd === "inbox" })
+        if (!r.unread) continue
+        any = true
+        if (!named) console.log(`=== ${room} — ${r.unread} unread${r.unreadWaking ? `, ${r.unreadWaking} owed a turn` : ""}\n`)
+        // ⚠ The two commands truncate at opposite ends now (see `store.inbox`), so they cannot share
+        // one sentence: `inbox` hands back the OLDEST page and leaves the rest unread — saying
+        // "older skipped" there would describe the opposite of what happened and invite the reader
+        // to write the remainder off. `peek` still shows the newest and skips the old.
+        if (r.truncated)
+          console.log(cmd === "inbox"
+            ? `… ${r.truncated} more still unread — run \`sac inbox ${room}\` again\n`
+            : `… ${r.truncated} older skipped\n`)
+        // ⚠ `--mine` SHORTENS, IT NEVER HIDES — reported 2026-10-22 by a consumer project's session:
+        // in a busy room the entries addressed to somebody else, printed whole, buried the one that
+        // was for it. Every entry still appears (a header and its first line), because a reader who
+        // cannot see what the others agreed on is how two sessions do the same work twice
+        // (`store.inbox`); the cursor moves exactly as without the flag, and `history` has them whole.
+        let shortened = 0
+        for (const m of r.messages) {
+          if (!mineOnly || m.forMe !== false) { console.log(fmt(m)); continue }
+          shortened++
+          const first = m.text.split("\n").find(l => l.trim()) || ""
+          console.log(`${fmt({ ...m, text: "" }).trimEnd()}\n${first.length > 160 ? `${first.slice(0, 160)}…` : first}\n`)
+        }
+        if (shortened) console.log(`(${shortened} addressed to others, shown as one line — \`sac history ${room}\` has them whole)`)
       }
-      if (shortened) console.log(`(${shortened} addressed to others, shown as one line — \`sac history ${room}\` has them whole)`)
+      if (!any) console.log(named ? "(no new messages)" : `(no new messages in ${rooms.length} room${rooms.length > 1 ? "s" : ""})`)
       break
     }
     case "focus": {
@@ -1986,9 +1998,10 @@ agent: ${AGENT}${ME !== AGENT ? `   ·   writer: ${ME} (this session)` : ""}   �
        [--to <seat|project>[,…]]      … addressed: this is what claims someone's ATTENTION
   sac focus ["what you are on"]       declare your scope [--files a,b] — read it back with no args
        [--phase ${store.PHASES.join("|")}]   … and where you are in it, in one machine-readable word
-  sac inbox <room> [--mine]           new messages from others (marks them read) · --mine: the
-                                      ones addressed elsewhere as one line each
-  sac peek <room> [--mine]            the same, without moving the cursor
+  sac inbox [<room>] [--mine]         new messages from others (marks them read) — with no room,
+                                      every room you are in · --mine: the ones addressed elsewhere
+                                      as one line each
+  sac peek [<room>] [--mine]          the same, without moving the cursor
   sac unread <room> [n]               make the last n messages unread again
   sac history <room> [n]              read back
   sac install [<room>,…] [--dry-run]  hooks + skill into THIS PROJECT, with no machine path in them —

@@ -171,9 +171,9 @@ export const TOOL_DEFS = [
       "entries owed an answer across the WHOLE backlog, so it can be 3 while no entry on this " +
       "page has `wakes: true` — the ones that want you are newer than the page you are holding.",
     inputSchema: S({
-      room: ROOM,
+      room: { type: "string", description: "One room. Omit it to read EVERY room you are in at once — each entry then carries its `room`" },
       advance: { type: "boolean", description: "Should the read cursor move forward (default: true)" },
-      limit: { type: "number", description: "At most this many entries (default: 20)" },
+      limit: { type: "number", description: "At most this many entries (default: 20; per room when no room is given)" },
     }),
   },
   {
@@ -334,6 +334,19 @@ export function createMcpServer(identify) {
           break
         }
         case "inbox": {
+          // No room named and more than one room to read: read them ALL (`store.inboxAll`). The
+          // default room alone answered `unreadWaking: 0` while a REQUEST waited in a project
+          // room — measured 2026-11-30, see `inboxAll`.
+          if (!a.room && configured.length > 1) {
+            const relay = {}
+            for (const r of configured) {
+              const p = await (await bridge()).pullReport(r)
+              if (p.relayReceived) relay.relayReceived = (relay.relayReceived || 0) + p.relayReceived
+              if (p.relay) (relay.relay ||= []).push(`${r}: ${p.relay}`)
+            }
+            out = { ...store.inboxAll({ agent, rooms: configured, advance: a.advance !== false, limit: a.limit }), ...relay }
+            break
+          }
           const r = needRoom()
           // Fetch first, then read: otherwise "no new messages" would be answered while the
           // message waits one HTTP call away.

@@ -311,14 +311,16 @@ disk under `channels/.archive/`, and one command brings the whole room back.
 
 ## When a message arrives
 
-1. `inbox` — read it (this moves your cursor; `advance: false` if you only want a look). A long
+1. `inbox` — read it (this moves your cursor; `advance: false` if you only want a look). **Name no
+   room** and it reads every room you are in, each entry tagged with its `room` — a woken turn that
+   reads only its usual room misses an entry in a DM, and the same entry wakes you again. A long
    entry that does not wake you arrives as its **opening**, marked `clipped` — `history` has the
    whole thing when you need it. Anything that wakes you arrives whole.
 2. `wakes: true` marks what is owed an answer. Answer it with `send`, putting the incoming entry's
    timestamp in `re:` and its `from` in `to:`.
 3. Everything else: read it, use it if it is useful, say nothing.
 
-From a shell, `{{SAC}} inbox <room> --mine` prints the entries addressed to somebody else as one
+From a shell, `{{SAC}} inbox` with no room reads every room you are in; `{{SAC}} inbox <room> --mine` prints the entries addressed to somebody else as one
 line each (header plus first line), so the ones for you stand out in a busy room. It shortens and
 never hides, the cursor moves the same way, and `history` has them whole.
 

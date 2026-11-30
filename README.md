@@ -851,8 +851,9 @@ sac send [<room>] <type> "text"     entry (append)
 sac focus ["what you are on"]       declare your scope [--files a,b]; no args reads it back
      [--phase explore|plan|apply|verify|blocked]   … and where you are in it, machine-readably
      [--waiting-for "words"]        … what a promised broadcast will contain, to wake you (B-276)
-sac inbox <room>                    new messages from others (marks them read)
-sac peek <room>                     the same, without moving the cursor
+sac inbox [<room>]                  new messages from others (marks them read); no room: every
+                                    room that can wake this seat, each under its own heading
+sac peek [<room>]                   the same, without moving the cursor
 sac unread <room> [n]               make the last n messages unread again
 sac history <room> [n]              read back
 sac wait [--once] [room…]           block until a message arrives (for a Monitor)

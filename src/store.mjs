@@ -2183,6 +2183,42 @@ export function inbox({ room, agent, advance = true, limit = 20, respectQuiet = 
 }
 
 /**
+ * EVERY ROOM THAT CAN WAKE THIS SEAT, IN ONE READ — the `inbox` that names no room.
+ *
+ * ⚠ Measured 2026-11-30 (a set-watchdog wake-storm finding on a consumer project's coordinator
+ * seat: 10 bus wakes in 120 min, ~322k tokens). Every wake had a distinct addressed entry behind
+ * it, but one turn was spent for nothing: the watch woke the seat for an entry in a seat DM, the
+ * agent read only its main room (`sac inbox <room>` takes ONE room, and the agent's own loop over
+ * a hand-written room list had no seat DMs in it), and six minutes later the Stop hook held the
+ * turn for the same entry — one entry, two wake-ups. The same morning this project's own desk
+ * called `inbox` with no room, got the one ordinary room back with `unreadWaking: 0`, and the
+ * REQUEST that had started the desk sat unread in a project room. Two readers, one shape: a read
+ * that names no room has to cover every room a wake can come from, or a woken turn reads the
+ * wrong room and the entry is announced again.
+ *
+ * Each room is read with the ordinary `inbox` (the cursor, the clip and the `wakes` rule stay
+ * one rule), and only rooms with something unread are reported. A room the seat may not read
+ * is already kept out by `wakingRooms`.
+ */
+export function inboxAll({ agent, rooms, advance = true, limit = 20 }) {
+  const per = []
+  for (const room of rooms) {
+    const r = inbox({ room, agent, advance, limit })
+    if (r.unread) per.push(r)
+  }
+  const sum = k => per.reduce((n, r) => n + r[k], 0)
+  return {
+    agent,
+    rooms: per.map(r => ({ room: r.room, unread: r.unread, unreadWaking: r.unreadWaking, truncated: r.truncated })),
+    unread: sum("unread"),
+    unreadForMe: sum("unreadForMe"),
+    unreadWaking: sum("unreadWaking"),
+    truncated: sum("truncated"),
+    messages: per.flatMap(r => r.messages.map(m => ({ room: r.room, ...m }))).sort(byTime),
+  }
+}
+
+/**
  * REWIND the cursor — the last `count` messages become unread again.
  *
  * A measured need (2026-08-03, the day it went live): an `inbox` call made for a demo
