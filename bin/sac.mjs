@@ -878,7 +878,17 @@ try {
           changes.push(`${event}: added`)
         }
         else if (mine.command === command) changes.push(`${event}: already wired`)
-        else if (rewrite) { mine.command = command; changes.push(`${event}: rewritten to the canonical form (--rewrite)`) }
+        else if (rewrite) {
+          // ⚠ The project's GUARD survives the rewrite (`store.hookGuard`, 2026-11-30): only the body
+          // is canonical. Taking a guard away is a hand edit, never a side effect of this flag.
+          const g = store.hookGuard(mine.command)
+          const next = g ? g.wrap(command) : command
+          if (next === mine.command) changes.push(`${event}: already wired`)
+          else {
+            mine.command = next
+            changes.push(`${event}: rewritten to the canonical form (--rewrite)${g ? ` — guard kept: ${g.guard}` : ""}`)
+          }
+        }
         else if (store.isPlainLegacyHook(mine.command)) {
           // The old line exactly as an earlier `sac install` wrote it: nothing in it is anybody's
           // decision but the machine path, which is the thing being removed.
@@ -886,8 +896,9 @@ try {
           changes.push(`${event}: converted to the portable form — no machine path left in it`)
         }
         else if (!/SET_AGENT_ROOM=\S+/.test(mine.command)) {
-          mine.command = command
-          changes.push(`${event}: replaced — the wired command had no SET_AGENT_ROOM to update`)
+          const g = store.hookGuard(mine.command)
+          mine.command = g ? g.wrap(command) : command
+          changes.push(`${event}: replaced — the wired command had no SET_AGENT_ROOM to update${g ? ` (guard kept: ${g.guard})` : ""}`)
         } else {
           // ⚠ ONLY THE ROOM LIST (and the name) IS OURS. Measured 2026-09-11 on a consumer project: the
           // wired commands carried a portable `sh -c` form (the file is tracked, and a second

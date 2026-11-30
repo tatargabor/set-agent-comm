@@ -3498,6 +3498,36 @@ export function portableHook(name, { agent = null, rooms = [], plugin = false } 
 }
 
 /**
+ * THE GUARD IN FRONT OF A HOOK LINE — a project's own condition for running the bus at all, kept
+ * across a whole-command swap. ⚠ Reported by a consumer 2026-11-30: `sac install --rewrite`
+ * (applied 2026-11-23) turned four lines of the form `[ -n "$X_HEADLESS" ] || { …; }` into the bare
+ * portable form, dropping the guard that kept their timer-driven `claude -p` runs off the bus (seat
+ * litter); they restored it by hand, and their self-test goes red the next time it happens. The
+ * body is ours to replace, the condition never was.
+ *
+ * Two shapes are recognised, both a single leading `[ … ]` / `test …`:
+ *   `<test> || { <body>; }`  (or `&&`)  → the new line goes back inside the braces;
+ *   `<test> && exit 0; <body>`  (or `||`) → the new line goes after the `exit 0;`.
+ * Anything else returns `null` — a guess at somebody's shell is worse than saying nothing kept.
+ * Returns `{ guard, wrap(command) }`.
+ */
+export function hookGuard(command) {
+  const c = String(command || "").trim()
+  const TEST = String.raw`(\[ [^\]]*\]|test [^;&|{}]+?)`
+  const brace = c.match(new RegExp(String.raw`^${TEST}\s*(\|\||&&)\s*\{\s*([\s\S]*?);?\s*\}$`))
+  if (brace && !hookOf(brace[1]) && hookOf(brace[3])) {
+    const guard = `${brace[1]} ${brace[2]}`
+    return { guard, wrap: cmd => `${guard} { ${cmd}; }` }
+  }
+  const exit = c.match(new RegExp(String.raw`^${TEST}\s*(&&|\|\|)\s*exit 0\s*;\s*([\s\S]+)$`))
+  if (exit && !hookOf(exit[1]) && hookOf(exit[3])) {
+    const guard = `${exit[1]} ${exit[2]} exit 0;`
+    return { guard, wrap: cmd => `${guard} ${cmd}` }
+  }
+  return null
+}
+
+/**
  * Is this an UNEDITED line of the old form — env, an interpreter, our script, nothing else? Only such
  * a line is converted to the portable one without being asked; anything with more in it (a guard, a
  * `sh -c` that finds node itself — measured 2026-09-11 on a consumer project) is somebody's work.

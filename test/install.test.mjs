@@ -218,13 +218,54 @@ test("an unchanged room list leaves a hand-tuned command byte-for-byte alone", (
   assert.ok(isOurs(guard?.hooks?.[0]?.command || "", "watch-guard"), "the watch guard was not added")
 })
 
-test("--rewrite restores the canonical command, and says so", () => {
+test("--rewrite restores the canonical command, and says so — keeping the project's guard", () => {
   customFile("team")
   const r = install("team", "--rewrite")
   const c = ourLine(settings(), "SessionStart", "session-start")
-  assert.doesNotMatch(c, /APPLY_CYCLE_CHILD|sh -c/, "--rewrite kept the hand-tuned form")
+  assert.doesNotMatch(c, /sh -c/, "--rewrite kept the hand-tuned body")
   assert.match(c, /"\$S" hook session-start/, "--rewrite did not write the portable form")
+  assert.ok(c.startsWith(`[ -n "\${APPLY_CYCLE_CHILD:-}" ] && exit 0; S=`), `the guard was dropped: ${c}`)
   assert.match(r.stdout, /rewritten/, "a full rewrite happened without being named")
+  assert.match(r.stdout, /guard kept/, "a kept guard was not said")
+})
+
+// ⚠ REGRESSION, reported by a consumer 2026-11-30: `--rewrite` (applied 2026-11-23) turned their four
+// lines of the form `[ -n "$X_HEADLESS" ] || { <portable line>; }` into the bare portable line — the
+// guard that keeps their timer-driven `claude -p` runs off the bus went with it, silently.
+test("REGRESSION: --rewrite keeps a `<test> || { … }` guard, and a second run changes nothing", () => {
+  const guarded = (name, body) => `[ -n "$PROJ_HEADLESS" ] || { ${body}; }`
+  const old = name => guarded(name, `S="$(command -v sac || echo "$HOME/.local/bin/sac")"; [ -x "$S" ] && SET_AGENT_NAME=proj SET_AGENT_ROOM=team "$S" hook ${name} --old-flag || true`)
+  writeFileSync(FILE, JSON.stringify({ hooks: {
+    SessionStart: [{ hooks: [{ type: "command", command: old("session-start") }] }],
+    Stop: [{ hooks: [{ type: "command", command: old("stop") }] }],
+    PostToolUse: [{ hooks: [{ type: "command", command: old("heartbeat") }] }],
+    PreToolUse: [{ matcher: "Monitor", hooks: [{ type: "command", command: old("watch-guard") }] }],
+  } }, null, 2))
+  const r = install("team", "--rewrite")
+  assert.equal(r.status, 0, r.stderr)
+  for (const [event, name] of [["SessionStart", "session-start"], ["Stop", "stop"], ["PostToolUse", "heartbeat"], ["PreToolUse", "watch-guard"]]) {
+    const c = ourLine(settings(), event, name)
+    assert.ok(c.startsWith(`[ -n "$PROJ_HEADLESS" ] || { S=`), `${event}: the guard was dropped: ${c}`)
+    assert.ok(c.endsWith("; }"), `${event}: the brace was not closed: ${c}`)
+    assert.doesNotMatch(c, /--old-flag/, `${event}: the body was not rewritten`)
+    // It must still be a shell line that parses.
+    const sh = spawnSync("sh", ["-n", "-c", c])
+    assert.equal(sh.status, 0, `${event}: not valid shell: ${sh.stderr}`)
+  }
+  const before = readFileSync(FILE, "utf8")
+  const again = install("team", "--rewrite")
+  assert.equal(readFileSync(FILE, "utf8"), before, "a second --rewrite changed a guarded line again")
+  assert.doesNotMatch(again.stdout, /rewritten/)
+})
+
+test("a guarded line really skips the bus when its guard says so", () => {
+  // SessionStart, because with no `sac` reachable its body PRINTS the missing-sac note — so the two
+  // runs differ only by whether the guard held.
+  const c = ourLine(settings(), "SessionStart", "session-start")
+  const run = headless => spawnSync("/bin/sh", ["-c", c], { encoding: "utf8",
+    env: { PATH: "/usr/bin:/bin", HOME: PROJ, ...(headless && { PROJ_HEADLESS: "1" }) } })
+  assert.match(run(false).stdout, /not installed on this machine/, "the unguarded run did not reach the body")
+  assert.equal(run(true).stdout, "", "the guarded hook ran anyway")
 })
 
 test("an old line exactly as install wrote it is CONVERTED to the portable form — out loud", () => {
