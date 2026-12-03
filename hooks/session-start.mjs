@@ -310,7 +310,30 @@ const doorbellNote = rooms.length && bell.ok && !relayed.length
     `each turn. Only if this window is switched to bypass-permissions mode does that stop working; ` +
     `then start the watch once: ${watchCall}.`
   : ""
-const monitor = doorbellNote || !rooms.length ? doorbellNote : rooms.length
+/**
+ * ⚠ A WATCH THIS WINDOW ALREADY RUNS IS NOT ARMED AGAIN — 2026-12-03, set-watchdog finding
+ * 9345cf6564421472 (a seat "woken 18x in 120 min"). Measured in that session's transcript: an
+ * automatic `/clear` fired SessionStart, this note said "START YOUR INBOX WATCH", the agent armed
+ * one, `claimWatch` stopped the watch armed BEFORE the clear (same window, so it qualifies),
+ * and that watch's exit — "this inbox watch was replaced by a newer one … Do NOT start another" —
+ * was a task notification: a whole turn, 12 s after the first one, carrying nothing. Every clear
+ * and every compact of a watched window paid it; on this machine 11 such empty turns were
+ * measured in a week from the task outputs that still exist, and 90 tool results that read one.
+ * The background task of the pre-clear conversation DOES report into the new one (the same
+ * tool-use id appears in both transcripts), so the running watch is the right one to keep.
+ * Only for the SAME window (`owner`): after a resume the claude process is a different one, the
+ * old watch's notifications go nowhere, and the arm line stays.
+ */
+const claim = store.watchClaim(writer)
+const window = store.ownerPid()
+const running = rooms.length && !doorbellNote && claim && window && claim.owner === window
+  && store.watchLive(writer)
+const monitor = running
+  ? ` Your inbox watch is ALREADY RUNNING (pid ${claim.pid}, armed by this window before the ` +
+    `clear/compact) — do NOT start another: a new one stops it, and its exit costs you a turn ` +
+    `for nothing. When it exits on an entry, read it with \`inbox\` and run it again the same ` +
+    `way: ${watchCall}.`
+  : doorbellNote || !rooms.length ? doorbellNote : rooms.length
   ? ` START YOUR INBOX WATCH ONCE, now, as a BACKGROUND SHELL (not a Monitor): ${watchCall}. ` +
     `It has no deadline and prints nothing until an entry worth your turn arrives; then it exits ` +
     `and you are woken. Read it with \`inbox\`, answer, and run the SAME command again the same way ` +
