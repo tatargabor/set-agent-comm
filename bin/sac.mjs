@@ -1182,6 +1182,11 @@ try {
       let known = {}
       try { known = JSON.parse(readFileSync(join(setCoreConfigDir(), "projects.json"), "utf8")).projects || {} } catch { }
       const report = []
+      // ⚠ ONE `store.agents()` for the whole report, never one per project — B-304, 2026-12-03.
+      // It builds every seat of every project (focus, presence, liveness, mtimes), and inside this
+      // loop it ran 128 times over 483 seats: 51 of the 75 s a `sac doctor --json` took on this
+      // machine, which crossed set-doctor's 90 s budget under load.
+      const seatsOf = new Map(store.agents().map(x => [x.agent, x.seats || []]))
       for (const a0 of Object.values(reg.agents || {})) {
         if (!a0?.agent || a0.agent.includes("@")) continue
         if (re && !re.test(a0.agent)) continue
@@ -1191,7 +1196,7 @@ try {
           problems: ["no path on record — its settings cannot be checked"] }); continue }
         const wiring = [...store.hookWiring(a.project), ...store.pluginHookWiring(a.project)]
         const by = name => wiring.filter(w => w.hook === name)
-        const seats = store.agents().find(x => x.agent === a.agent)?.seats || []
+        const seats = seatsOf.get(a.agent) || []
         const live = seats.filter(x => x.live !== false)
         // The newest sign of life any seat gave — a heartbeat, a check-in or a CLI call; not proof of hooks.
         const beat = seats.map(x => x.lastSeen).filter(Boolean).sort().at(-1) || null
