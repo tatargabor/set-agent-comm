@@ -182,6 +182,14 @@ State lives outside the repo, in `$SET_AGENT_COMM_DIR` (default
   other project (`addressedIn`) and then takes the ordinary rule — not the seat-pair "everything
   wakes". `resolveRoom` sends a one-project (or one-seat) address there whenever no room is named — even where a
   mixed room reaches the addressee (2026-11-08) — except toward a seat DM the sender opened; local projects only.
+- **A watch's check reads shared state ONCE per file version, and `cursors.json` stays bounded**
+  (`store.readJsonShared`, `store.pruneCursors`, 2026-12-05). Measured: 30 `sac wait` at 324% CPU,
+  load 82 — `cursors.json` at 17 MB (one key per room per session ever), parsed per room per 5 s
+  check. Read-only paths reuse the parse while inode/mtime/size are unchanged (never mutate what
+  they get); cursors of seats the registry dropped are FOLDED into `<room>::<project>#retired`
+  (per-writer max, so `seedCursor` and `lastReads` answer as before), at most hourly from a
+  watch's start-up and on `sac prune`. And one check runs at a time — a call mid-check asks for
+  one more pass, never a parallel one.
 - **Names from the network become file names.** `assertSafeWriter` / `assertSafeTs` are enforced
   by the relay *and*, independently, by the receiver.
 

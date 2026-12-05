@@ -423,6 +423,31 @@ function readJson(path, fallback) {
   try { return JSON.parse(readFileSync(path, "utf8")) } catch { return fallback }
 }
 
+/**
+ * A JSON file for a caller that only LOOKS — parsed once per version of the file, not once per
+ * call. ⚠ Measured 2026-12-05 (board-layout's report): 30 `sac wait` processes at 324% CPU
+ * together, load average 82. `cursors.json` had grown to 17 MB, and a non-advancing `inbox` parsed
+ * it whole for every room of every check — one seat in 35 rooms spent 3.2 s of CPU per check on a
+ * 5 s timer, ~135 MB/s of reads, 90% of it inside `readJson`. With that gone, the same profile
+ * put the rest on `focus.json` (once per fresh ENTRY, via `waitsFor`) and `registry.json` +
+ * `members.json` (once per room, via `liveSeats`).
+ *
+ * Keyed on inode + mtime + size: `writeJson` renames a new file into place, so every write is a
+ * new inode, and a stat is far cheaper than the parse. The object is SHARED between callers — only
+ * a path that never mutates what it gets may use this; a writer reads the file itself, as before.
+ */
+const sharedJson = new Map()
+function readJsonShared(path, fallback) {
+  let st
+  try { st = statSync(path) } catch { sharedJson.delete(path); return fallback }
+  const stamp = `${st.ino}:${st.mtimeMs}:${st.size}`
+  const hit = sharedJson.get(path)
+  if (hit?.stamp === stamp) return hit.value
+  const value = readJson(path, fallback)
+  sharedJson.set(path, { stamp, value })
+  return value
+}
+
 // ── registry ──────────────────────────────────────────────────────────────────
 
 /**
@@ -1536,7 +1561,7 @@ export function send({ room, from, type = "FACT", text, re, to, quiet = false })
 export function liveSeats(room) {
   const pp = projectPairOf(room)
   if (pp) return projectRoomSeats(room, pp).filter(([, s]) => seatState(s) !== false).map(([w]) => w)
-  const reg = readJson(REGISTRY, { agents: {} })
+  const reg = readJsonShared(REGISTRY, { agents: {} })
   const out = []
   for (const a of Object.values(reg.agents)) {
     for (const [w, s] of Object.entries(a.seats || {})) {
@@ -1554,8 +1579,8 @@ export function liveSeats(room) {
  * not cross machines, so a seat over there cannot read this room.
  */
 function projectRoomSeats(room, pair) {
-  const reg = readJson(REGISTRY, { agents: {} })
-  const book = readJson(MEMBERS, {})
+  const reg = readJsonShared(REGISTRY, { agents: {} })
+  const book = readJsonShared(MEMBERS, {})
   const out = []
   for (const project of pair) {
     for (const [w, s] of Object.entries(reg.agents[project]?.seats || {})) {
@@ -1631,6 +1656,63 @@ export function pruneWatches({ dry = false } = {}) {
     dropped.push({ seat: file.slice(0, -5), pid: rec?.pid ?? null, startedAt: rec?.startedAt ?? null })
   }
   return { dropped, dry, kept }
+}
+
+/**
+ * Fold the read cursors of seats the registry has already FORGOTTEN into one record per room and
+ * project, `<room>::<project>#retired`. A cursor is per SESSION (`room::seat`), and nothing ever
+ * removed one — `capDeadSeats` says so in its own comment — so the file grew by every room of every
+ * session that ever opened. Measured 2026-12-05: 17 MB, 16,135 keys, 13,536 of them for seats no
+ * longer in the registry, re-parsed by every watch on every check (see `readJsonShared`).
+ *
+ * Folded, not deleted: `seedCursor` starts a new session from the FURTHEST any seat of its project
+ * has read, and `lastReads` reports it. Dropping the dead seats' marks would hand the next session
+ * of that project the whole history of the room as unread — a wake storm. The fold keeps the
+ * per-writer maximum, and the `#retired` name matches `seedCursor`'s `<project>#` prefix and
+ * `lastReads`' `projectOf`, so both answer exactly as before. It is not a seat: session ids are
+ * hex, so no window is ever called that, and `inbox` never reads it.
+ *
+ * ⚠ ONLY A SEAT THE REGISTRY HAS DROPPED. Everything the registry drops was a confident
+ * `seatState === false` (`capDeadSeats`, `pruneSeats`, `reapGhosts`); a seat it still holds —
+ * live, unknown, or one of the ten closed windows it keeps — keeps its own cursor, because a live
+ * seat without one would fall back to reading the room as unread. A bare project seat (no session)
+ * and a remote one (`@device`) are never touched.
+ */
+export function pruneCursors({ dry = false } = {}) {
+  const reg = readJson(REGISTRY, { agents: {} })
+  const cursors = readJson(CURSORS, {})
+  const before = Object.keys(cursors).length
+  let folded = 0
+  for (const [key, seen] of Object.entries(cursors)) {
+    const i = key.indexOf("::")
+    if (i < 0) continue
+    const room = key.slice(0, i), seat = key.slice(i + 2)
+    const base = seatBase(seat)
+    if (seat === base || seat.includes("@") || seat.endsWith("#retired")) continue
+    if (reg.agents?.[base]?.seats?.[seat]) continue
+    const into = `${room}::${base}#retired`
+    const acc = cursors[into] || (cursors[into] = {})
+    for (const [w, ts] of Object.entries(seen || {})) if (!acc[w] || t(ts) > t(acc[w])) acc[w] = ts
+    delete cursors[key]
+    folded++
+  }
+  if (folded && !dry) writeJson(CURSORS, cursors)
+  return { folded, before, after: Object.keys(cursors).length, dry }
+}
+
+/**
+ * `pruneCursors`, at most once an hour per machine — run where a watch starts, so the file stays
+ * bounded without anybody remembering `sac prune`. The stamp is touched FIRST: a second watch
+ * starting in the same second skips rather than rewriting the same file behind the first.
+ * Never throws: a failed hygiene pass may not cost a session its watch.
+ */
+const CURSORS_PRUNED = join(ROOT, "cursors.pruned")
+export function maybePruneCursors({ everyMs = 3600_000 } = {}) {
+  try {
+    try { if (Date.now() - statSync(CURSORS_PRUNED).mtimeMs < everyMs) return null } catch { /* never ran */ }
+    writeFileSync(CURSORS_PRUNED, now() + "\n")
+    return pruneCursors()
+  } catch { return null }
 }
 
 /**
@@ -2092,7 +2174,8 @@ function clip(e) {
 export function inbox({ room, agent, advance = true, limit = 20, respectQuiet = true }) {
   assertMayRead(room, agent)
   const isPair = pairArg(room)
-  const cursors = readJson(CURSORS, {})
+  // Only an advancing read writes the cursors back, so only it needs a private copy.
+  const cursors = advance ? readJson(CURSORS, {}) : readJsonShared(CURSORS, {})
   const key = `${room}::${agent}`
   const base = seatBase(agent)
   // Read ONCE for the whole call: `wakes` needs to know what this seat asked, and re-reading
@@ -2449,7 +2532,7 @@ export function setFocus({ agent, text, files, phase, waitingFor }) {
  * fact we have.
  */
 export function getFocus(agent) {
-  const f = readJson(FOCUS, {})[agent]
+  const f = readJsonShared(FOCUS, {})[agent]
   if (!f) return null
   const ageMs = Date.now() - (Date.parse(f.ts) || 0)
   return { ...f, ageMinutes: Math.round(ageMs / 60000), stale: ageMs > FOCUS_STALE_MS }

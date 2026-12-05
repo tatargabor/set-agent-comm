@@ -590,6 +590,11 @@ try {
         console.log(`${dry ? "would drop" : "dropped  "} watch ${w.seat.padEnd(38)} pid ${w.pid ?? "?"} gone, armed ${w.startedAt || "?"}`)
       if (watches.dropped.length || watches.kept)
         console.log(`${watches.dropped.length} watch claim(s) ${dry ? "would be dropped" : "dropped"}, ${watches.kept} live watch(es) kept`)
+      // Read cursors of seats the registry has forgotten (see `store.pruneCursors`) — after
+      // `pruneSeats`, so the seats it just dropped are folded in the same run.
+      const cur = store.pruneCursors({ dry })
+      console.log(`${cur.folded} read cursor(s) of forgotten seats ${dry ? "would be folded" : "folded"} ` +
+        `into their project's #retired record — ${cur.before} → ${dry ? cur.before : cur.after} keys`)
       break
     }
     case "reap": {
@@ -1377,7 +1382,24 @@ try {
       const unreadableSaid = new Set()
       const ARMED_AT = Date.now()
       const ARM_GRACE_MS = Number(process.env.SET_AGENT_ARM_GRACE_MS ?? 60_000)
-      const check = async () => {
+      /**
+       * ⚠ ONE CHECK AT A TIME. Measured 2026-12-05 (board-layout's report, 30 watches at 324% CPU,
+       * load 82): a check of a seat in 35 rooms took 3.2 s of CPU, and four things call `check` —
+       * the 5 s timer, the debounced file watch, every relay pull and start-up — with nothing
+       * stopping a second one starting while the first was still running. On a loaded machine a
+       * check outlasts the timer, the next one piles on, and the load that slowed it grows. A call
+       * that lands mid-check now asks for ONE more pass after it, never a parallel one: an entry
+       * that arrived during the check is still seen, and nothing stacks.
+       */
+      let checking = null, again = false
+      const check = () => {
+        if (checking) { again = true; return checking }
+        checking = (async () => {
+          try { do { again = false; await checkOnce() } while (again) } finally { checking = null }
+        })()
+        return checking
+      }
+      const checkOnce = async () => {
         watched = roomsNow()
         for (const room of watched) {
           arm(room)                              // a room joined since the last check is new here
@@ -1526,6 +1548,9 @@ try {
           `this is the one it armed last.`)
         await new Promise(r => setTimeout(r, 250))
       }
+      // Keep `cursors.json` bounded where nobody has to remember it: every session arms a watch,
+      // and the pass itself runs at most once an hour per machine (`store.maybePruneCursors`).
+      store.maybePruneCursors()
 
       // Coalesce a burst. Four seats answering each other inside a minute is one conversation,
       // not four interruptions — measured: 23 entries in 8 minutes across four seats.
