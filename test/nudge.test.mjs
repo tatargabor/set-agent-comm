@@ -115,8 +115,13 @@ const waitFor = (session, args, ms, extra = {}) => new Promise(resolve => {
   const p = spawn(process.execPath, [SAC, "wait", ...args], { env: env(session, extra) })
   let text = ""
   p.stdout.on("data", d => { text += d })
-  p.on("exit", code => resolve({ code, text }))
-  setTimeout(() => { p.kill(); resolve({ code: null, text }) }, ms)
+  // ⚠ Resolve on the EXIT, never on the kill (measured 2026-12-05, load ~30): a SIGTERMed `sac
+  // wait` keeps running for up to 500 ms while it looks for a newer claim, and in that window the
+  // dying watcher judged the NEXT test's entry — spending its one net verdict as `net-failed` —
+  // before the next test's own watcher got to it.
+  let timedOut = false
+  p.on("exit", code => resolve({ code: timedOut ? null : code, text }))
+  setTimeout(() => { timedOut = true; p.kill() }, ms)
 })
 
 test("`sac wait` reports what is ALREADY waiting, then exits with --once", async () => {
@@ -333,6 +338,31 @@ test("the net judges an entry ONCE — it may not re-offer the same one every po
   assert.match(first.text, /B-2X/)
   const again = await waitFor("two", ["--once", "net"], 2500, { ...NET_ON, SET_AGENT_TRIAGE_SAYS: "yes" })
   assert.equal(again.text, "", `the same entry was offered a second time: ${again.text}`)
+})
+
+// ⚠ Measured 2026-12-05 (set-watchdog wake-storm 83bd6c1f): 5 of a coordinator's 18 wakes in two
+// hours were the net overruling a sender's own decision — a `quiet` closer, and entries addressed
+// to OTHER seats. The model says yes here on purpose: the sender's decision must hold regardless.
+// Each test ends on a WAKE, never on a timeout (a silent timeout also passes on a loaded machine):
+// an open broadcast goes first, the sender-decided entry after it, and the net — which judges the
+// newest candidate — must pass over the newer one and rescue the broadcast.
+netpost("three", "register", "net")
+test("the net does not overrule a sender's `quiet`", async () => {
+  netpost("one", "send", "net", "FACT", "Renamed E-5 to E-5X — the old id breaks.")
+  netpost("one", "send", "net", "FACT", "Renamed C-3 to C-3X, for the record.", "--quiet")
+  const out = await waitFor("two", ["--once", "net"], 15000, { ...NET_ON, SET_AGENT_TRIAGE_SAYS: "yes" })
+  assert.doesNotMatch(out.text, /C-3X/, `the net woke a seat on an entry its sender declared a closer: ${out.text}`)
+  assert.match(out.text, /E-5X/, "the open broadcast before it was not rescued")
+})
+
+test("…nor an entry the sender addressed to ANOTHER seat", async () => {
+  netpost("one", "send", "net", "FACT", "Renamed F-6 to F-6X — the old id breaks.")
+  netpost("one", "send", "net", "FACT", "Renamed D-4 to D-4X in your lane.", "--to", "web-app#three")
+  const out = await waitFor("two", ["--once", "net"], 15000, { ...NET_ON, SET_AGENT_TRIAGE_SAYS: "yes" })
+  assert.doesNotMatch(out.text, /D-4X/, `the net woke a bystander on an entry addressed to someone else: ${out.text}`)
+  assert.match(out.text, /F-6X/, "the open broadcast before it was not rescued")
+  // Read by its addressee, so a later `--once` watch of `three` does not exit on it.
+  netpost("three", "inbox", "net")
 })
 
 // ── focus: the scope declaration ──────────────────────────────────────────────

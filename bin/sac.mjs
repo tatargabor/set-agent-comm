@@ -1344,7 +1344,14 @@ try {
        */
       const net = async (room, r) => {
         if (!NET) return
-        const missed = r.messages.filter(m => !m.wakes).at(-1)
+        // ⚠ ONLY WHAT THE SENDER LEFT OPEN (set-watchdog wake-storm 83bd6c1f, measured
+        // 2026-12-05): the net exists for a BROADCAST the rule declined. An entry the sender
+        // addressed to another seat (`forMe: false`) or declared a closer (`quiet`) is a decision
+        // the sender already made, and the net was overruling it. One coordinator seat took 5 of
+        // its 18 wakes in two hours from the net, every one of them such an entry: a `quiet` held
+        // FACT, two lane reports to other seats, and two of its own sibling's REQUESTs to another
+        // project. The model saw the `to:` line and said wake anyway; this is not its call.
+        const missed = r.messages.filter(m => !m.wakes && m.forMe !== false && !m.quiet).at(-1)
         if (!missed) return
         if (!store.shouldNudge({ room, agent: ME, ts: missed.ts, via: "net" })) return
         const v = await triage.rescue({ entry: missed, room, seat: ME })
