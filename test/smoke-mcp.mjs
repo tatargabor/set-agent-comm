@@ -101,26 +101,39 @@ try {
   assert.equal((await call(web, "history")).total, 2, "the message leaked into the other room")
   ok("with an explicit room it goes through, and the other room stays untouched")
 
-  // …BUT A NAMED SEAT IS AN ADDRESS. `api-service#a1` is in `team` and not in `design`, so there
-  // is exactly one room in which this entry can reach it — and picking the only possibility is
-  // not the guess the refusal above exists to prevent. It must SAY which room it used, because
-  // everyone in that room can read the entry.
+  // …BUT A NAMED SEAT IS AN ADDRESS, so the room follows from it — and it must SAY which room it
+  // used, because everyone in that room can read the entry.
+  //
+  // ⚠ Changed 2026-12-06 to what `store.resolveRoom` has done since 2026-11-08: a seat of ANOTHER
+  // local project gets the room between the two projects, even where a mixed room (`team`)
+  // reaches it — the mixed room made every seat in it read an errand between two projects.
+  // `test/cli-diagnostics.test.mjs` was moved to that the day it changed; this file was not, and
+  // asserted `team` for four weeks, so `npm test` stopped here with the three steps after it unrun.
+  const RELATION = "dm-api-service--web-app"
   const routed = await call(both, "send", { type: "REQUEST", text: "who routes this?", to: [API] })
-  assert.equal(routed.room, ROOM, "an addressed send did not find the addressee's only room")
-  assert.match(routed.notice?.join(" ") || "", /only reachable in "team"/)
+  assert.equal(routed.room, RELATION, "an addressed send did not go to the room between the two projects")
+  assert.match(routed.notice?.join(" ") || "", /only reachable in "dm-api-service--web-app"/)
   assert.deepEqual(routed.wakes, [API], "the addressee was not woken in the room it landed in")
   assert.equal((await call(both, "history", { room: "design" })).total, 1, "it leaked into design")
-  ok("addressed to a seat, with no room: it goes where that seat is, and says so")
+  assert.equal((await call(both, "history", { room: ROOM })).total, 2, "it leaked into the mixed room")
+  ok("addressed to a seat, with no room: it goes to the room between the two projects, and says so")
 
-  // …and when the addressee is in NO room of mine, the refusal ends the hunt rather than
-  // starting it: it names the room the seat IS in. Measured 2026-08-19 — see `roomsReaching`.
+  // …and when the addressee is in NO room of mine, that same room between the two projects is
+  // OPENED (2026-11-07, `store.projectRoom`) — the refusal that used to stand here is what made a
+  // sender hand-open a seat DM whose name locked the next session of either side out.
   const attic = await connect("archivist", "attic", "at1")
   await call(attic, "send", { type: "FACT", text: "alone up here" })
-  const lost = await raw(both, "send", { type: "REQUEST", text: "hello?", to: ["archivist#at1"] })
-  assert.ok(lost.isError, "it wrote into a room the addressee cannot read")
+  const reached = await call(both, "send", { type: "REQUEST", text: "hello?", to: ["archivist#at1"] })
+  assert.equal(reached.room, "dm-archivist--web-app", "it did not land in the relation's room")
+  assert.equal((await call(attic, "history", { room: "attic" })).total, 1, "it was written into the addressee's own room")
+  ok("an addressee outside my rooms is reached in the room between the two projects")
+
+  // A name no project on this machine has is still refused: a room minted for a typo would turn
+  // the one loud failure into a silent one.
+  const lost = await raw(both, "send", { type: "REQUEST", text: "hello?", to: ["ghost#zz9"] })
+  assert.ok(lost.isError, "a room was minted for a name nobody has")
   assert.match(lost.content[0].text, /is in no room you are in/)
-  assert.match(lost.content[0].text, /attic/)
-  ok("an addressee outside my rooms is refused with the room it is actually in")
+  ok("a name nobody has is refused, never given a room")
   await attic.close().catch(() => {})
   await both.close().catch(() => {})
 
