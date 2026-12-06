@@ -138,3 +138,49 @@ encrypted rooms. Nothing built-in reaches it.
 - Whether the ~210 CLI-syntax errors are a skill problem (the `agent-comm` skill's wording) or a
   CLI problem (`sac send <room> <type>` positional order). They are 40% of all "bus failures" and
   cost a turn each; worth its own look regardless of this study.
+  ⚠ **Measured the same evening, and two of those three claims are retracted — see below.**
+
+## Addendum 2026-12-06 (evening): the "~210 CLI-syntax errors", measured
+
+Same window and transcripts, every Bash call of `sac send` whose result carries the usage line or
+the *"is a flag, not a room name"* text: **360** of 6,403 calls. Classified by the shape of the command (samples of each group read):
+
+| what the call was | count | a failure? |
+|---|---|---|
+| `sac send --help` (184 alone, 18 with arguments before it) | **202** | **no** — exit 0, it asked for the usage |
+| a flag before the positionals: `send --to <seat> FACT "…"` | 73 | yes |
+| the type left out: `send <room> "…"` | 39 | yes |
+| the room left out with no `--to`: `send FACT "…"` (5 of them with `--re <ts>`) | 21 | yes |
+| a flag that does not exist (`--room`, `--type`, `--kind`, `--message`, `--text`) | ~8 | yes |
+| a bare `send`, to read the usage | 7 | no, in intent |
+| not explained by the command text, or not a send at all | ~10 | — |
+
+**Retracted: "~210 errors".** A second pass that leaves the help calls out finds **149 failed
+sends of 5,712 (2.6%)**. The first script flagged a help call as a failure because the usage line
+itself says *"wakes nobody"* (the `--quiet` text, in the usage since 2026-11-28) and the script
+matched `/wakes NOBODY/i`. So the table's "526 flagged" is inflated by about 200 as well, and its
+"~15 honest wakes NOBODY" was not re-counted and should not be quoted.
+
+**Retracted: "cost a turn each".** After each of the 149, the next send in the same transcript
+was a success 135 times, failed again 12 times, went through the MCP tool or `set-fleet-ask`
+twice, and was missing **0** times; the gap was a 4 s median (7 s at the 90th percentile, 60
+measured). A failed send costs one more tool call inside the same turn, and none was found that
+ended in an unsent message. ⚠ "The next send" is inferred to be the retry, not shown to carry the
+same text.
+
+**The question it was asked for — skill or CLI — is answered "both":**
+
+- *CLI:* the largest group is an order the parser could take. `takeFlag` already lifts `--to` and
+  `--re` out from anywhere; only the `ROOM_FIRST` guard (a flag is never a room name) refuses
+  them in front. 62 of the 73 came from one consumer project, whose sessions settled on that form.
+- *Skill:* the CLI carries 6,415 sends against the MCP tool's 169, and the `agent-comm` skill
+  names the CLI form of `send` exactly once — as `sac send --quiet`, a flag-first form the CLI
+  refuses. The 202 help calls are sessions looking the syntax up, and they are rising: 22–32 a
+  day since 12-03 against 1–11 a day in November. Why they rose was not measured.
+
+**And one measurement on recommendation 1.** `crossSessionInbound: "accept"` was set in the user
+settings at 17:10 that day (owner's decision). Within five minutes three newly started seats had
+recorded `inbound: accept` and one of them was rung. At 17:22, of 12 live seats, 2 were ringable,
+9 were still `bypass-mode` (windows started before the setting keep holding until they restart)
+and 1 was stale; 18 `sac wait` processes held 1,644 MB. One of the two ringable seats was still
+asked to arm a watch, correctly: it is in a relay room, and the watch is what pulls those.
