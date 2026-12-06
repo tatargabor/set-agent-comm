@@ -184,12 +184,84 @@ test("a room named in the room position still wins over the addressee's", () => 
   assert.equal(JSON.parse(r.stdout).room, "design")
 })
 
-test("a flag in the room position is a usage error, never a room name", () => {
+test("a flag `send` does not have is a usage error in the room position, never a room name", () => {
+  // ⚠ Changed 2026-12-06: this used to assert the refusal on `send --to somebody FACT …`. That
+  // form is now accepted (the next test); what stays refused is a flag `send` does not have —
+  // `--room` and `--type` were typed for real, carrying the MCP tool's field names to the shell.
   const root = mkdtempSync(join(tmpdir(), "sac-cli-"))
-  const r = sac(["send", "--to", "somebody", "FACT", "szöveg"], { SET_AGENT_COMM_DIR: root })
+  const r = sac(["send", "--room", "team", "--type", "FACT", "szöveg"], { SET_AGENT_COMM_DIR: root })
   assert.equal(r.code, 1)
-  assert.match(r.stderr, /is a flag, not a room name/)
+  assert.match(r.stderr, /'--room' is a flag, not a room name/)
+  assert.match(r.stderr, /the room and the type are positional/, "it does not say where they belong")
   assert.ok(!existsSync(join(root, "channels")), "nothing may be written")
+  // …and one hiding behind a flag `send` does have is found all the same.
+  const behind = sac(["send", "--to", "somebody", "--kind", "FACT", "szöveg"], { SET_AGENT_COMM_DIR: root })
+  assert.equal(behind.code, 1)
+  assert.match(behind.stderr, /'--kind' is a flag, not a room name/)
+  assert.ok(!existsSync(join(root, "channels")), "nothing may be written")
+})
+
+/** Everything any seat wrote into this store, as one string — what a refused send must not add to. */
+const written = root => {
+  const dir = join(root, "channels")
+  if (!existsSync(dir)) return ""
+  return readdirSync(dir).flatMap(room => readdirSync(join(dir, room))
+    .filter(f => f.endsWith(".md")).map(f => readFileSync(join(dir, room, f), "utf8"))).join("\n")
+}
+
+test("REGRESSION: `send --to <seat> FACT \"…\"` — its own flags may stand before the positionals", () => {
+  // Measured 2026-12-06 over 30 days of transcripts: 73 of the 149 sends that failed on syntax
+  // were this form. `takeFlag` lifted `--to` out of any position already; only the room-first
+  // guard refused it in front, and each refusal was a second tool call.
+  const { alpha, root } = twoAgents()
+  const r = sac(["send", "--to", "beta#bbbb2222", "FACT", "the flag came first"], alpha)
+  assert.equal(r.code, 0, r.stderr)
+  const sent = JSON.parse(r.stdout)
+  assert.equal(sent.room, "dm-alpha--beta")
+  assert.deepEqual(sent.wakes, ["beta#bbbb2222"], "the seat named is not the one woken")
+  assert.match(written(root), /the flag came first/)
+  assert.doesNotMatch(written(root), /--to/, "the flag ended up inside the message text")
+
+  // Every flag `send` has, all of them in front, with the room named as well.
+  const all = sac(["send", "--quiet", "--re", sent.ts, "--to", "beta#bbbb2222", "team", "ANSWER", "all four in front"], alpha)
+  assert.equal(all.code, 0, all.stderr)
+  assert.equal(JSON.parse(all.stdout).room, "team", "a room named after the flags was not used")
+  assert.doesNotMatch(written(root), /--quiet|--re /, "a flag ended up inside the message text")
+})
+
+test("REGRESSION: a send with a piece missing says WHICH piece, and writes nothing", () => {
+  // Measured in the same window: 39 sends left the type out, 21 left the room out with nobody
+  // addressed, and all of them got the same usage line — 12 failed a second time. The usage line
+  // still follows (the test above this block reads it), but the first line names the piece.
+  const { alpha, root } = twoAgents()
+  const before = written(root)
+
+  const noType = sac(["send", "team", "FACT, no reply needed: the build is green"], alpha)
+  assert.equal(noType.code, 1)
+  assert.match(noType.stderr, /send: no type\. One of QUESTION \| ANSWER \| FACT \| REQUEST/)
+  assert.match(noType.stderr, /usage: sac send/)
+
+  // The same with an addressee: the room may be left out there, the type may not.
+  const noTypeTo = sac(["send", "the build is green", "--to", "beta#bbbb2222"], alpha)
+  assert.equal(noTypeTo.code, 1)
+  assert.match(noTypeTo.stderr, /send: no type\./)
+
+  const noRoom = sac(["send", "FACT", "the build is green"], alpha)
+  assert.equal(noRoom.code, 1)
+  assert.match(noRoom.stderr, /send: no room\./)
+  assert.match(noRoom.stderr, /You are in: design, team\./, "it does not say which rooms there are to name")
+  assert.match(noRoom.stderr, /--to <seat\|project>/, "…nor the other way to give it one")
+
+  const noText = sac(["send", "team", "FACT"], alpha)
+  assert.equal(noText.code, 1)
+  assert.match(noText.stderr, /send: no text after the type \(FACT\)/)
+
+  // A mistyped type is a different mistake and keeps its own, older message.
+  const typo = sac(["send", "team", "fact", "the build is green"], alpha)
+  assert.equal(typo.code, 1)
+  assert.match(typo.stderr, /unknown type 'fact'/)
+
+  assert.equal(written(root), before, "a refused send wrote something")
 })
 
 test("the commands that legitimately lead with a flag still do", () => {

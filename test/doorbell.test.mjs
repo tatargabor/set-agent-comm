@@ -213,6 +213,12 @@ test("SessionStart: a ringable seat is NOT asked to arm a watch; a bypass one st
   writeFileSync(join(HOME, "settings.json"), JSON.stringify({ permissions: { defaultMode: "bypassPermissions" } }))
   const bp = JSON.parse(runHook("session-start.mjs", { cwd: "/x/delta" }, env()).stdout)
   assert.match(bp.hookSpecificOutput.additionalContext, /START YOUR INBOX WATCH ONCE/)
+  // Both notes name the shell form of `send` (2026-12-06): the CLI carries nearly all the
+  // traffic, and 202 calls in 30 days were `send --help`, looking up a form nothing had shown.
+  for (const n of [note, bp.hookSpecificOutput.additionalContext]) {
+    assert.match(n, /sac send \[<room>\] <TYPE> "text" \[--to <seat>\] \[--re <ts>\]/)
+    assert.match(n, /QUESTION \| ANSWER \| FACT \| REQUEST and is never left out/)
+  }
   rmSync(join(HOME, "settings.json"))
 })
 

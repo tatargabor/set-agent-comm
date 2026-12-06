@@ -100,7 +100,7 @@ const USAGE = {
   agents: "sac agents [--json]                 who exists, who is alive · --json is the versioned machine view",
   rooms: "sac rooms [--archived] | --archive <room> [--force] | --restore <room>   the rooms, and how far each reaches",
   admin: "sac admin                           the operator's live view (Tab panes · ↵ open · / search · ? keys)",
-  send: 'sac send [<room>] <type> "text" [--to <seat|project>[,…]] [--re <ts>] [--quiet]   (the room may be left out when --to names a seat; --quiet: a FACT/ANSWER closer that wakes nobody)',
+  send: 'sac send [<room>] <type> "text" [--to <seat|project>[,…]] [--re <ts>] [--quiet]   (<type>: QUESTION | ANSWER | FACT | REQUEST · the flags may stand anywhere · the room may be left out when --to names a seat; --quiet: a FACT/ANSWER closer that wakes nobody)',
   focus: 'sac focus ["what you are on"] [--files a,b] [--phase explore|plan|apply|verify|blocked] [--waiting-for "words"]   · no args reads it back · --files is shown to the others and the letterbox AS WRITTEN — a glob stays text, nothing matches against it · --waiting-for is a substring a broadcast may contain to wake you (B-276): declare it when you arm a wait for a promised message, "" clears it, it ages out with the focus (4 h)',
   inbox: "sac inbox [<room>] [--mine]         new messages from others (marks them read) — no room: every room you are in · --mine: entries addressed elsewhere as one line each",
   peek: "sac peek [<room>] [--mine]          the same, without moving the cursor",
@@ -136,9 +136,36 @@ if (cmd && (rest.includes("--help") || rest.includes("-h")) && USAGE[cmd]) {
 // a room called `--help`. Only these commands: `wait --once`, `prune --days` and `relay use`
 // legitimately lead with a flag.
 const ROOM_FIRST = new Set(["send", "inbox", "peek", "unread", "history", "watch-paths", "register", "install", "invite"])
-if (ROOM_FIRST.has(cmd) && rest[0]?.startsWith("-") &&
-    !((cmd === "inbox" || cmd === "peek") && rest[0] === "--mine")) {
-  console.error(`sac: ${cmd}: '${rest[0]}' is a flag, not a room name.\nusage: ${USAGE[cmd]}`)
+/**
+ * ⚠ `send` TAKES ITS OWN FLAGS IN ANY POSITION — 2026-12-06. Measured over 30 days of transcripts
+ * (`docs/native-replacement-study.md`, the addendum): of 149 sends that failed on syntax, 73 were
+ * `send --to <seat> FACT "…"` — the flag before the positionals. `takeFlag` has always lifted
+ * `--to` and `--re` out of wherever they stand; only this guard refused them in front, and every
+ * refusal was a second tool call (the next send succeeded 135 times of 149, 4 s later). So for
+ * `send` the guard looks at the first argument that is NOT one of its own flags.
+ *
+ * A flag `send` does not have is still refused, and still never a room name — `--room`, `--type`,
+ * `--kind`, `--message` and `--text` were all typed in that window, by callers carrying the MCP
+ * tool's field names over to the shell. The refusal says where those two belong.
+ */
+const SEND_VALUE_FLAGS = ["--to", "--re"]
+const SEND_BARE_FLAGS = ["--quiet", "--create"]
+const firstSendPositional = argv => {
+  for (let i = 0; i < argv.length; i++) {
+    if (SEND_VALUE_FLAGS.includes(argv[i])) { i++; continue }
+    if (SEND_BARE_FLAGS.includes(argv[i])) continue
+    return argv[i]
+  }
+  return undefined
+}
+const lead = cmd === "send" ? firstSendPositional(rest) : rest[0]
+if (ROOM_FIRST.has(cmd) && lead?.startsWith("-") &&
+    !((cmd === "inbox" || cmd === "peek") && lead === "--mine")) {
+  const own = cmd === "send"
+    ? ` \`send\` has only ${[...SEND_VALUE_FLAGS, ...SEND_BARE_FLAGS].join(", ")}; the room and the ` +
+      `type are positional: sac send <room> FACT "text".`
+    : ""
+  console.error(`sac: ${cmd}: '${lead}' is a flag, not a room name.${own}\nusage: ${USAGE[cmd]}`)
   process.exit(1)
 }
 
@@ -422,14 +449,41 @@ try {
       // Told apart positionally: `send FACT "…"` begins with a TYPE, `send team FACT "…"` does
       // not. A room actually named `fact` would still be reachable by writing it out with an
       // explicit type after it, and the ambiguity only arises with `--to` given at all.
+      /**
+       * ⚠ SAY WHICH PIECE IS MISSING — 2026-12-06. Every malformed send used to get the one usage
+       * line, whatever was wrong with it. Measured in the same 30 days as the guard above: 39
+       * sends left the TYPE out (`send <room> "text"`), 21 left the ROOM out with nobody addressed
+       * (`send FACT "text"`), and 12 of the 149 failures failed a second time. The usage line
+       * still follows — it is what a caller greps for — but the first line names the piece.
+       *
+       * No type is ever assumed. The type decides who is woken (`wakes`), so a default of FACT
+       * would turn a refused QUESTION into a delivered entry nobody answers — the silent failure
+       * this bus exists to prevent, bought to save one retry.
+       */
+      const isType = t => t != null && store.TYPES.includes(store.normalizeType(t))
+      const missing = what => new Error(`send: ${what}\nusage: ${USAGE.send}`)
+      const typeAt = args.findIndex(isType)
+      if (!args.length) throw missing("nothing to send — no type and no text.")
+      // A word in the type's place with text after it is a mistyped type, and `store.send` names
+      // it; anything else here is a message with no type in front of it.
+      if (typeAt === -1 && !(args.length >= 3 && !/\s/.test(args[1])))
+        throw missing(`no type. One of ${store.TYPES.join(" | ")} goes before the text: ` +
+          `sac send ${to ? "" : "<room> "}FACT "…"${to ? " --to …" : ""}`)
+      if (typeAt === 0 && !to) {
+        const mine = store.wakingRooms(ME)
+        throw missing(`no room. \`sac send ${args[0]} "…"\` names neither a room nor an addressee — ` +
+          `put the room first (sac send <room> ${args[0]} "…"), or address it with --to <seat|project> ` +
+          `and the room follows from the name.` + (mine.length ? ` You are in: ${mine.join(", ")}.` : ""))
+      }
       let [room, type, ...text] = args
       let inferred = false
-      if (to && room && store.TYPES.includes(store.normalizeType(room))) {
+      if (to && room && isType(room)) {
         const r = store.resolveRoom({ to, configured: store.wakingRooms(ME), from: ME })
         ;[room, type, text] = [r.room, args[0], args.slice(1)]
         inferred = r.inferred
       }
-      if (!room || !text.length) throw new Error('usage: sac send [<room>] <type> "text" [--to <seat|project>[,…]]')
+      if (!text.length) throw missing(`no text after the type${isType(type) ? ` (${type})` : ""}.`)
+      if (!room) throw missing("no room.")
       // ⚠ A ROOM MUST EXIST. Measured 2026-08-10: join-on-write means a mistyped room name is not
       // an error but a new, silent room you are alone in — and `send` returns SUCCESS. The store
       // still carries a room called `--help` from exactly that. This is the same asymmetry the

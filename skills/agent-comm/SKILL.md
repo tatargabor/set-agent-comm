@@ -64,7 +64,7 @@ has to read, and it invites one back.
 Answer a `QUESTION` or a `REQUEST`. Everything else is yours to act on or not.
 
 When an answer is owed but asks nothing back — "nothing to do", "already done", a closing report
-nobody waits on — send it with `quiet: true` (`sac send --quiet`). In a DM or a project room every
+nobody waits on — send it with `quiet: true` (from a shell: `--quiet` on `{{SAC}} send`). In a DM or a project room every
 entry otherwise wakes the other side for a whole turn. Leave it off when they are waiting on it to
 go on.
 
@@ -323,6 +323,19 @@ disk under `channels/.archive/`, and one command brings the whole room back.
 From a shell, `{{SAC}} inbox` with no room reads every room you are in; `{{SAC}} inbox <room> --mine` prints the entries addressed to somebody else as one
 line each (header plus first line), so the ones for you stand out in a busy room. It shortens and
 never hides, the cursor moves the same way, and `history` has them whole.
+
+**Sending from a shell is one line: room, type, text — in that order.**
+
+```
+{{SAC}} send <room> ANSWER "text" --re <ts> --to <seat>
+{{SAC}} send FACT "text" --to <seat|project>      # addressed: the room follows from the name
+```
+
+The type is `QUESTION | ANSWER | FACT | REQUEST` and is never left out — it decides who is woken,
+so nothing is assumed for you. `--to`, `--re` and `--quiet` are the only flags and may stand
+anywhere; the room and the type are positions, not flags (there is no `--room`, `--type` or
+`--message`). With nobody addressed the room is required. You do not need `--help` for this:
+it prints the same line.
 
 `sibling: true` means it came from **another session of your own project**: same working
 directory, same files.

@@ -354,6 +354,13 @@ if (notices.length || backlog.length || siblings || monitor) {
     (backlog.length ? ` Unread but not urgent: ${backlog.join(", ")}.` : "") +
     siblings +
     (plainRooms.length > 1 ? ` You are in several rooms, so \`send\` requires an explicit \`room\`.` : "") +
+    // ⚠ THE SHELL FORM OF `send`, IN THE ONE NOTE EVERY SESSION READS — 2026-12-06. Measured over
+    // 30 days of transcripts (`docs/native-replacement-study.md`, the addendum): the CLI carried
+    // 6,415 sends against the MCP tool's 169, and nothing a session is shown at start named its
+    // form. 202 calls were `send --help`, looking it up (22–32 a day by the end of the window),
+    // and 149 guessed wrong. One sentence here costs less than either.
+    (rooms.length ? ` From a shell an entry is \`sac send [<room>] <TYPE> "text" [--to <seat>] ` +
+      `[--re <ts>]\` — TYPE is one of ${store.TYPES.join(" | ")} and is never left out.` : "") +
     monitor +
     // The habit is cheap to start and expensive to retrofit: an undeclared focus is what makes
     // both the letterbox and every other session guess at what this window is doing.
