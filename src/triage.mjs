@@ -24,7 +24,7 @@
 //     the agent's own `inbox` call, so a wrong "no" delays a message — it never swallows one.
 
 import { spawn } from "node:child_process"
-import { getFocus, seatBase, isDirectAddress } from "./store.mjs"
+import { getFocus, seatBase, isDirectAddress, lastSaid, awaitingReply, askerOf } from "./store.mjs"
 
 /**
  * Did someone type THIS seat's name, and nobody else's? Exported because two layers now need the
@@ -74,7 +74,49 @@ export const enabled = () => process.env.SET_AGENT_TRIAGE !== "off"
  * "do not wake" line names something that actually cost a turn in the `consumer-a-atlas` room over the
  * first two days.
  */
-export const prompt = ({ seat, focus, entry, room, live }) => `You are the letterbox of a coding agent.
+/**
+ * ⚠ THREE FACTS THE PROMPT COULD NOT KNOW, added 2026-12-06 — each one is something the store can
+ * state for free and a model cannot infer from one message:
+ *
+ *   `said`   the end of the agent's last turn (`store.lastSaid`). A focus is declared when work
+ *            starts; this says whether it has since finished, handed over, or parked on something.
+ *   `open`   the QUESTIONs and REQUESTs the agent itself sent that nobody has answered — what it
+ *            is waiting ON (`store.awaitingReply`; a hint, not a ledger: an answer sent without
+ *            `re:` leaves its question listed).
+ *   `asker`  who wrote the entry this one replies to. "The letterbox's prompt cannot know who
+ *            asked" was the measured failure of 2026-11-24 below; an answer to this seat's OWN
+ *            entry still never reaches the model, and for every other reply the prompt now says
+ *            whose it is — the still-open sibling that asked, a session that has closed (whose
+ *            work this agent may have taken over, so it is NOT ruled out here), another project.
+ *
+ * All three are optional and each line is simply absent when its fact is: the corpus, and any
+ * caller from before this, get the prompt they always got.
+ */
+const shortly = (text, n) => {
+  const flat = String(text || "").replace(/\s+/g, " ").trim()
+  return flat.length > n ? `${flat.slice(0, n)}…` : flat
+}
+const saidLine = said => said?.text
+  ? `  last said:  "${said.text}"\n              (the end of its last turn${Number.isFinite(said.minutes) ? `, ${said.minutes} min ago` : ""})\n`
+  : ""
+// `[]` is a fact too — the store looked and this seat has nothing of its own unanswered — and it
+// is the reliable half of the hint: an answer sent without `re:` can leave a question listed, but
+// nothing makes an open one disappear. `undefined` (the store was not asked, or could not say)
+// prints no line at all.
+const openLine = open => !Array.isArray(open) ? ""
+  : !open.length ? `  waiting on: nothing — no question or request of its own is unanswered\n`
+  : `  waiting on: ${open.length} ${open.length === 1 ? "entry" : "entries"} of its own, still unanswered — ` +
+    open.slice(-3).map(o => `${o.type}${o.to?.length ? ` to ${o.to.join(", ")}` : ""}: "${shortly(o.text, 100)}"`).join(" · ") + "\n"
+const ASKER = {
+  "sibling-live": "ANOTHER session of your project, which is still open — the answer is for that one",
+  "sibling-gone": "a session of your project that has since CLOSED — your agent may have taken its work over",
+  other: "another project",
+}
+const reLine = asker => asker?.seat && ASKER[asker.kind]
+  ? `  re:   an entry written by ${asker.seat} — ${ASKER[asker.kind]}\n`
+  : ""
+
+export const prompt = ({ seat, focus, entry, room, live, said, open, asker }) => `You are the letterbox of a coding agent.
 Decide ONE thing: must this message interrupt your agent NOW — starting a whole turn — or can it
 wait until the agent looks at its inbox on its own?
 
@@ -83,12 +125,14 @@ YOUR AGENT
   project: ${seatBase(seat)}
   working on: ${focus?.text || "(not declared — judge from the message alone, and lean towards waking)"}
 ${focus?.files?.length ? `  in files:   ${focus.files.join(", ")}\n` : ""}\
+${saidLine(said)}${openLine(open)}\
 ${live?.length > 1 ? `  note: this project has ${live.length} sessions open (${live.join(", ")}), so a message
   addressed to the project name may well be meant for one of the others, not for yours.\n` : ""}
 THE MESSAGE (room "${room}")
   from: ${entry.from}
   type: ${entry.type}
   to:   ${entry.to?.length ? entry.to.join(", ") : "(broadcast — everyone in the room)"}
+${reLine(asker)}\
   ---
 ${entry.text.replace(/\s+$/, "").slice(0, 1500)}
   ---
@@ -97,13 +141,17 @@ WAKE if any of these hold:
   - it asks a question that YOUR agent, specifically, is the one to answer
   - it requests work in your agent's declared focus or its files
   - it warns that someone is about to touch the files your agent is working in
-  - it answers something your agent asked, or blocks your agent from continuing
+  - it answers something your agent asked or is waiting on, or blocks your agent from continuing
+  - it answers something a CLOSED session of your project asked, and it needs somebody to act on it
 
 DO NOT WAKE for:
   - status reports, progress notes, "here is what I did", results that change nothing for your agent
   - acknowledgements, thanks, agreement, closing remarks ("received", "well done", "I'm done here")
   - work in someone else's area, or a question another named participant is better placed to answer
   - anything your agent would read, think about, and reply "that is not mine" to
+  - an answer to something ANOTHER session of your project asked, while that session is still open
+  - a result or an answer that asks nothing, when your agent's last words say its work is finished
+    or handed over
 
 Answer with JSON and nothing else: {"wake": true|false, "why": "<at most 8 words>"}`
 
@@ -147,7 +195,7 @@ export const askArgs = text => [
   "--effort", "low",
   "--no-session-persistence",
 ]
-function ask(text) {
+function ask(text, timeoutMs = TIMEOUT_MS) {
   return new Promise(resolve => {
     let child
     try {
@@ -163,7 +211,7 @@ function ask(text) {
       }
       resolve(v)
     }
-    const timer = setTimeout(() => done(null, `timeout after ${TIMEOUT_MS}ms`), TIMEOUT_MS)
+    const timer = setTimeout(() => done(null, `timeout after ${timeoutMs}ms`), timeoutMs)
     child.stdout.on("data", d => { out += d; if (out.length > 8000) done(parse(out)) })
     child.stderr.on("data", d => { err += d; if (err.length > 2000) err = err.slice(0, 2000) })
     child.on("error", () => done(null, "spawn error"))
@@ -177,7 +225,30 @@ function ask(text) {
  *   different facts, and a run where every decision came back `unavailable` is a broken triage
  *   pretending to be a quiet one.
  */
-export async function triage({ entry, room, seat, live, mine }) {
+/**
+ * What the store knows about the agent and about the entry's `re:` (see the note above `prompt`).
+ * Never throws: each fact is optional, and a letterbox that failed on its own context would wake
+ * through the fail-open path for a reason nobody could read off the ledger.
+ */
+export function context({ entry, room, seat, live }) {
+  const safe = fn => { try { return fn() } catch { return null } }
+  const asked = entry.re ? safe(() => askerOf(room, entry.re)) : null
+  const kind = !asked || asked === seat ? null
+    : seatBase(asked) !== seatBase(seat) ? "other"
+    : live?.includes(asked) ? "sibling-live" : "sibling-gone"
+  return {
+    said: safe(() => lastSaid(seat)),
+    open: safe(() => awaitingReply(seat, { hours: 6 })) ?? undefined,
+    asker: kind ? { seat: asked, kind } : null,
+  }
+}
+
+/**
+ * @param timeoutMs  how long the model may take before the fail-open path answers. The watch
+ *   waits the default 25 s; the Stop hook passes less, because it holds the END OF A TURN while it
+ *   waits and a hook the harness gives up on prints nothing — which would fail CLOSED.
+ */
+export async function triage({ entry, room, seat, live, mine, timeoutMs = undefined }) {
   // Named THIS seat — not the project, this seat — and NOBODY ELSE. Never second-guessed.
   // (Property 2 above.)
   //
@@ -198,7 +269,7 @@ export async function triage({ entry, room, seat, live, mine }) {
   if (entry.re && mine?.has(entry.re))
     return { wake: true, why: "answers this seat's own entry", via: "reply" }
   if (!enabled()) return { wake: true, why: "triage off", via: "unavailable" }
-  const v = await ask(prompt({ seat, focus: getFocus(seat), entry, room, live }))
+  const v = await ask(prompt({ seat, focus: getFocus(seat), entry, room, live, ...context({ entry, room, seat, live }) }), timeoutMs)
   return v ? { ...v, via: "model" } : { wake: true, why: "letterbox unavailable", via: "unavailable" }
 }
 

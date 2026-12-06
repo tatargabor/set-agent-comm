@@ -56,6 +56,8 @@ State lives outside the repo, in `$SET_AGENT_COMM_DIR` (default
 `~/.local/share/set-agent-comm/`): `registry.json`, `cursors.json`, `nudges.json`, `focus.json`,
 `relays.json` (mode 600 — device tokens and room keys), `aliases.json` (the name book),
 `doorbells/<seat>.json` (socket, mode, inbound policy — one writer: that seat's hooks),
+`said/<seat>.json` (mode 600 in a 700 directory — the tail of the seat's last turn, for the
+letterbox; a piece of a private transcript, so it keeps the transcript's permissions),
 `rung/<seat>.jsonl` (ring marks), and `channels/<room>/<seat>.md`.
 
 ### Invariants — breaking any of these reintroduces a measured failure
@@ -139,6 +141,25 @@ State lives outside the repo, in `$SET_AGENT_COMM_DIR` (default
   turn; without one, every `wakes` entry still does (once), because nothing else would announce a
   broadcast. A turn ending on an `ALL DONE:` / `NEED INPUT:` line is never held, and that check
   runs before `shouldNudge`, so the nudge is not spent. No focus nag — the SessionStart note asks.
+- **Without a watch, a FACT or an ANSWER holds a turn only if it is new and worth it**
+  (`hooks/stop.mjs`, `store.wasAnnounced`, 2026-12-06). Measured that day: a seat with a
+  383,000-token context was held on an ANSWER its own watch had announced 54 minutes earlier — 269
+  of 1,118 Stop-hook holds in 30 days were on an already-announced entry. So an ANSWER/FACT the
+  seat's own watch announced is not held on again, and any other is put to the letterbox first
+  (`triage.triage`, the same three exemptions: this seat named alone, a sibling, a reply to its own
+  entry). ⚠ A QUESTION or REQUEST is put to neither — it owes an answer. ⚠ No verdict is a HOLD
+  (the letterbox's fail-open direction), and the hook's own deadline is short
+  (`SET_AGENT_STOP_TRIAGE_MS`, 8 s): a hook the harness gives up on prints nothing, which is the
+  one way this could fail closed. Back-tested on those 30 days: 120 holds gone, 165 weighed, 589
+  QUESTION/REQUEST and 134 direct/sibling/reply untouched. The re-arm reminder that used to ride
+  on that second hold is now in the watch's own announcement line.
+- **The letterbox is told three things the store knows and a model cannot infer**
+  (`triage.context`, 2026-12-06): what the seat LAST SAID (`store.lastSaid` — the tail of its last
+  turn, saved by the Stop hook into the owner-only `said/<seat>.json`), what it is WAITING ON
+  (`store.awaitingReply`; an empty list is stated as a fact, a failed read is not), and WHOSE entry
+  a reply answers (`store.askerOf`: a still-open sibling, a closed one, another project). A closed
+  sibling is never ruled out by rule — its successor is a new seat and may be the only reader left.
+  Live corpus (`node test/triage-corpus.mjs 3 context`): 18/24 without the facts, 24/24 with.
 - **What the configuration put a seat in, the configuration takes it out of** (`store.dropUnconfigured`,
   `members.json` `seeded`, 2026-11-08). Only rooms a hook registered FROM CONFIG are dropped when the
   configuration stops naming them — never a hand join, an invite or a relation room, and never onto
@@ -295,6 +316,12 @@ could wake. It **never blocks, never throws, never prints** (heartbeat rule), is
 and a letterbox *failure* is recorded apart from a letterbox *yes* — the letterbox fails open, so
 collapsing them would hide the one number that says whether it earns its cost.
 
+⚠ Since 2026-12-06 one read of it is LOAD-BEARING: the Stop hook asks its own seat's ledger whether
+an entry was already announced (`store.wasAnnounced`). The fail direction is the safe one — a
+ledger that is missing, unreadable or trimmed past the line answers "no" and the hook holds as
+before — so a dropped measurement still costs a needless turn at most, never a message. A decision
+the Stop hook makes carries `path: "stop"` (`by: "announced"`, or the letterbox's verdict there).
+
 ## Working in this repo
 
 - **This repo is itself on the bus.** `.claude/settings.json` wires its own hooks into room
@@ -357,6 +384,7 @@ collapsing them would hide the one number that says whether it earns its cost.
 without an explicit room fails) · `SET_AGENT_DEVICE` · `SET_AGENT_LONG_CHARS` (1500) ·
 `SET_AGENT_INBOX_CHARS` (1200, `0` = off) · `SET_AGENT_TRIAGE=off` · `SET_AGENT_TRIAGE_BIN` /
 `_MODEL` / `_TIMEOUT_MS` · `SET_AGENT_SAFETY_NET=off` · `SET_AGENT_QUIET_MS` · `SET_AGENT_BUSY_MS` (90000) ·
+`SET_AGENT_STOP_TRIAGE_MS` (8000 — the letterbox's deadline inside the Stop hook) ·
 `SET_AGENT_WATCH_MAX_HOURS` (12, `0` = off) ·
 `SET_AGENT_HEADLESS=1|0` (force/forbid the silent join; otherwise derived — see `store.headless`) ·
 `SET_AGENT_DOORBELL=off` (ring nobody) · `SET_AGENT_FLEET_ROSTER` (set-core's `fleet-roster.json`) ·

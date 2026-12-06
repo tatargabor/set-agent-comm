@@ -416,7 +416,7 @@ interrupted anyone instead of all 133.
 
 ⚠ **A project name stopped meaning "every session" on 2026-10-28.** Until then it counted as a
 name, and a name woke whatever the type, so a `FACT` to a project running ~20 parallel sessions
-interrupted every one of them, and the Stop hook (which has no letterbox) blocked each on it.
+interrupted every one of them, and the Stop hook (which had no letterbox until 2026-12-06) blocked each on it.
 Measured over 2026-10-20…27: **95 of the bus's 189 Stop-hook blocks were on a project-addressed
 entry**, 66 of those a `FACT` or `ANSWER`, 49 the same entry blocking a second, third… session.
 One `FACT` blocked three sessions, the last 21 hours later, to read "nothing in it is mine". With
@@ -475,6 +475,28 @@ It never second-guesses an entry that names **one** seat and only that seat — 
 name, and a classifier does not get to overrule them. A list of several names is not that: naming
 everyone is a broadcast with extra steps, and if it were waved through too, it would be the
 cheapest way to buy everyone's attention. Those go to the letterbox like any other.
+
+**What it is told (2026-12-06).** Until then it judged a message against the seat's declared
+`focus` and nothing else — and a focus says what a seat set out to do, not that it finished an hour
+ago or is parked on one answer. Three facts the store can state for free now ride in the prompt:
+the end of the seat's **last turn** (the Stop hook is handed it and keeps the last 600 characters),
+what the seat is **waiting on** (its own unanswered QUESTIONs and REQUESTs — and "nothing" is said
+as plainly), and **whose entry a reply answers** (a sibling that is still open, one that has
+closed, another project). Measured on eight cases written for it, three runs each
+(`node test/triage-corpus.mjs 3 context`): **18/24 without the facts, 24/24 with** — the two it
+got wrong every time were an answer to a sibling's question that happened to match this seat's
+focus (woken), and the FACT the seat was blocked on, sent without `re:` (not woken). About 1,300
+tokens a call. ⚠ The cases and the prompt lines have one author; treat it as a regression check,
+not as an accuracy figure.
+
+**And the Stop hook asks it too (same day).** The hook had no letterbox, so with no watch running
+it held a turn on every FACT or ANSWER the rule let through, once. Measured on a seat with a
+383,000-token context: held on an ANSWER its own watch had announced 54 minutes earlier, to reply
+"already known, nothing to do". Now an ANSWER/FACT the seat's own watch already announced is not
+held on again, and any other is weighed first — a QUESTION or REQUEST never is, and no verdict
+(8 s, `SET_AGENT_STOP_TRIAGE_MS`) is a hold. Back-tested read-only on 30 days of the ledger,
+1,106 holds: 589 QUESTION/REQUEST untouched, 134 direct / sibling / own-reply untouched, **120
+already announced — gone, 165 put to the letterbox**, 98 whose entry could no longer be read.
 
 #### …and the same model pointed the other way: the safety net
 

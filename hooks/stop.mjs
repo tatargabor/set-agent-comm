@@ -24,6 +24,7 @@
 import { closeSync, fstatSync, openSync, readSync } from "node:fs"
 import { basename } from "node:path"
 import * as store from "../src/store.mjs"
+import * as triage from "../src/triage.mjs"
 
 const chunks = []
 for await (const c of process.stdin) chunks.push(c)
@@ -45,6 +46,10 @@ store.setDoorbell(writer, {
   mode: typeof payload.permission_mode === "string" ? payload.permission_mode : undefined,
   socket: process.env.CLAUDE_CODE_MESSAGING_SOCKET || undefined,
 })
+// What this turn ended on, for the letterbox (`store.lastSaid`) — owner-only, in its own file.
+// Only where the harness hands the message over: the transcript fallback below reads up to
+// 512 KB, which is a price for a turn that has mail to weigh, not for every turn that ends.
+store.setLastSaid(writer, payload.last_assistant_message)
 
 /**
  * A HEADLESS RUN IS NEVER BLOCKED (see `store.headless`). Blocking is how this hook says "go
@@ -132,6 +137,56 @@ const addressedToMe = (m, room) => {
 }
 const ASKS = new Set(["QUESTION", "REQUEST"])
 
+/**
+ * ⚠ WITHOUT A WATCH, A FACT OR AN ANSWER IS HELD ON ONLY IF IT IS NEW AND WORTH THE TURN —
+ * 2026-12-06. "Every `wakes` entry blocks, once" (above) was written so that nothing is stranded,
+ * and it holds a turn for two things that are not stranded at all:
+ *
+ *   1. an entry this seat's own watch ALREADY ANNOUNCED. It started a turn once, with its text in
+ *      the notification; the agent acted on it without an `inbox` call, so it is still unread, and
+ *      the next turn that ends with no watch running was held on it again — see
+ *      `store.wasAnnounced` for the measured case (54 minutes later, a 383,000-token context, the
+ *      reply "already known, nothing to do") and the count (269 of 1,118 holds in 30 days).
+ *   2. an entry nobody weighed. The watch asks the letterbox before it spends a turn; this hook
+ *      had none, so a FACT addressed to the project, or an ANSWER in a room of two, cost a whole
+ *      turn to learn it asked nothing. The same `triage.triage` runs here now, with the same three
+ *      exemptions it never second-guesses (this seat named alone, a sibling session, a reply to
+ *      this seat's own entry) and the same fail-OPEN direction: no verdict is a hold.
+ *
+ * ⚠ A QUESTION OR A REQUEST IS NEVER PUT TO EITHER. It owes an answer, and the hold is how the
+ * agent is made to give one; that is unchanged in both modes. Nor is anything dropped: an entry
+ * let pass stays unread, `inbox` hands it over, and the SessionStart note counts it.
+ *
+ * ⚠ SHORTER THAN THE WATCH'S 25 s (`SET_AGENT_STOP_TRIAGE_MS`, 8000). This hook holds the end of
+ * a turn while it waits, and a hook the harness gives up on prints nothing — the one way this
+ * could fail CLOSED. A model that has not answered by then is "no verdict", i.e. a hold.
+ * At most the three newest are judged, as in the watch; anything older and unjudged holds.
+ */
+const STOP_TRIAGE_MS = Number(process.env.SET_AGENT_STOP_TRIAGE_MS) || 8_000
+async function weigh(room, waking) {
+  if (!triage.enabled()) return waking
+  // One verdict per entry: what the letterbox declined at an earlier Stop is not asked about
+  // again when a newer entry brings the hook back to this room (`store.declinedAtStop`).
+  const before = new Set(waking.filter(m => !ASKS.has(m.type) &&
+    store.declinedAtStop({ room, seat: writer, ts: m.ts })).map(m => m.ts))
+  const rest = waking.filter(m => !ASKS.has(m.type) && !before.has(m.ts))
+  if (!rest.length) return waking.filter(m => !before.has(m.ts))
+  const candidates = rest.slice(-3)
+  const live = store.agents().find(a => a.agent === store.seatBase(writer))?.live || []
+  const mine = store.ownTimestamps(room, writer)
+  const judged = await Promise.all(candidates.map(m =>
+    triage.triage({ entry: m, room, seat: writer, live, mine, timeoutMs: STOP_TRIAGE_MS })))
+  const declined = new Set(before)
+  for (const [i, v] of judged.entries()) {
+    // The same three `by` values the watch records, so the two paths add up; `path` tells them apart.
+    const by = v.via === "direct" || v.via === "sibling" || v.via === "reply" ? "rule"
+      : v.via === "unavailable" ? "letterbox-failed" : "letterbox"
+    store.recordDecision({ room, seat: writer, entry: candidates[i].ts, by, woke: !!v.wake, path: "stop" })
+    if (!v.wake) declined.add(candidates[i].ts)
+  }
+  return waking.filter(m => !declined.has(m.ts))
+}
+
 const found = []
 // The seat's OWN rooms, not the environment's — see `store.wakingRooms`. A room joined mid
 // session used to be invisible here, and one parted was still able to interrupt.
@@ -152,6 +207,8 @@ for (const room of store.wakingRooms(writer)) {
   // traffic was a broadcast, it meant: every entry blocked the end of every turn. One session
   // was blocked 33 times. A broadcast FACT is delivered, stays unread, and holds nobody up.
   const waking = messages.filter(m => m.wakes && (!narrow || (ASKS.has(m.type) && addressedToMe(m, room))))
+    // Already announced by this seat's own watch, and owing no answer: told once is told.
+    .filter(m => narrow || ASKS.has(m.type) || !store.wasAnnounced({ room, seat: writer, ts: m.ts, note: true }))
   const last = waking.at(-1)
   if (!unreadWaking || !last) continue
   found.push({ room, unread, waking, last })
@@ -163,8 +220,13 @@ if (found.length && HANDOVER.test(lastWords())) {
 }
 
 const pending = []
-for (const { room, unread, waking, last } of found) {
-  if (!store.shouldNudge({ room, agent: writer, ts: last.ts })) continue
+for (const { room, unread, waking: unweighed, last: newest } of found) {
+  // Spent BEFORE the letterbox is asked, as in the watch: having decided about an entry is what
+  // the nudge records, so a declined entry is not put to the model again at the next Stop.
+  if (!store.shouldNudge({ room, agent: writer, ts: newest.ts })) continue
+  const waking = narrow ? unweighed : await weigh(room, unweighed)
+  const last = waking.at(-1)
+  if (!last) continue                       // delivered, unread, not worth holding a turn for
   // ⚠ A HELD TURN IS THE EXPENSIVE HALF, and this is where it actually happens — the decision
   // was recorded when the entry was written, but a decision only becomes a cost when it reaches
   // a session. A decision with no matching delivery is a seat nobody could wake, which is the

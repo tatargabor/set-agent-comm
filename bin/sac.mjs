@@ -1570,7 +1570,13 @@ try {
           // ("48 unread") is what made these notifications unreadable in the first place.
           console.log(`[set-agent-comm] ${woke.type} from ${woke.from} in "${room}": "${preview}" ` +
             `— read it with \`inbox\` (room: ${room}) and answer.` +
-            (rest > 0 ? ` (${rest} other unread ${rest === 1 ? "entry" : "entries"} here, none urgent.)` : ""))
+            (rest > 0 ? ` (${rest} other unread ${rest === 1 ? "entry" : "entries"} here, none urgent.)` : "") +
+            // ⚠ THE RE-ARM IS SAID HERE (2026-12-06), where the watch ends. It used to reach a
+            // session that had not re-armed only through the Stop hook's hold on the still-unread
+            // entry ("your inbox watch is not running…") — measured that day: an agent re-armed
+            // only after that second, held turn. The hook no longer holds on an announced FACT or
+            // ANSWER, so the one line that has the agent's attention carries it.
+            (once ? ` This watch has exited — run it again the same way once you have read it.` : ""))
           if (once) process.exit(0)
         }
       }

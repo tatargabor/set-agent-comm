@@ -708,9 +708,19 @@ export function awaitingReply(seat, { hours = 24, rooms = wakingRooms(seat) } = 
     for (const m of msgs)
       if (m.from === seat && (m.type === "QUESTION" || m.type === "REQUEST") &&
           (Date.parse(m.ts) || 0) >= since && !answered.has(m.ts))
-        open.push({ room, ts: m.ts, type: m.type, to: m.to || [] })
+        open.push({ room, ts: m.ts, type: m.type, to: m.to || [], text: m.text || "" })
   }
   return open
+}
+
+/**
+ * Who wrote the entry with this timestamp in this room — "whose question does this answer".
+ * `null` when it is not there (trimmed, another room, a mistyped `re:`): unknown, never a guess.
+ */
+export function askerOf(room, ts) {
+  if (!ts) return null
+  try { return history({ room, limit: 1_000_000 }).messages.find(m => m.ts === ts)?.from || null }
+  catch { return null }
 }
 
 /**
@@ -3244,8 +3254,11 @@ function ledgerAppend(seat, rec) {
  * the classifier timed out is not the same fact as one it judged, and collapsing them would hide
  * exactly the number that says whether the letterbox is worth its cost.
  */
-export function recordDecision({ room, seat, entry, by, woke }) {
-  ledgerAppend(seat, { k: "decision", room, entry, by, woke: !!woke })
+export function recordDecision({ room, seat, entry, by, woke, path = undefined }) {
+  // `path: "stop"` marks a decision the Stop hook made (2026-12-06) — `by: "announced"` (already
+  // told once, not held again) and the letterbox's verdicts there — so the two paths can be
+  // counted apart. A decision of the watch carries none, as every record before that day.
+  ledgerAppend(seat, { k: "decision", room, entry, by, woke: !!woke, ...(path ? { path } : {}) })
 }
 
 /**
@@ -3256,6 +3269,58 @@ export function recordDecision({ room, seat, entry, by, woke }) {
  */
 export function recordWake({ room, seat, entry, how }) {
   ledgerAppend(seat, { k: "wake", room, entry, how })       // how: "announced" | "blocked"
+}
+
+/**
+ * WAS THIS ENTRY ALREADY ANNOUNCED TO THIS SEAT — did its own watch start a turn for it?
+ *
+ * ⚠ Measured 2026-12-06 on a live seat with a 383,000-token context: its watch announced an
+ * ANSWER to its own REQUEST at 16:55:51, the agent acted on it without an `inbox` call (the cursor
+ * never moved), and at 17:50:12 — no watch running by then — the Stop hook held a turn on the same
+ * entry. The agent's whole reply: "the answer I already know, nothing to do". Over 30 days, 269 of
+ * 1,118 Stop-hook holds were on an entry the same seat's watch had already announced; 57 of them
+ * more than five minutes later, 19 more than thirty.
+ *
+ * The seat's own ledger is the record of it (`recordWake`, `how: "announced"`), which makes a
+ * measurement load-bearing for the first time — so the fail direction is stated: a ledger that is
+ * missing, unreadable or trimmed past the line answers NO, and the hook holds as before. A lost
+ * record costs the one needless turn this saves; it never costs a message. Read only when the
+ * Stop hook has something to hold on, never on a turn that ends with no mail.
+ */
+/** This seat's own ledger lines about one entry. `[]` when there is no ledger, or no such line. */
+function ledgerAbout({ room, seat, ts }) {
+  try {
+    const text = readFileSync(statsFile(seat), "utf8")
+    if (!text.includes(ts)) return []
+    return text.split("\n").filter(line => line.includes(ts))
+      .map(line => { try { return JSON.parse(line) } catch { return null } })
+      .filter(r => r && r.room === room && r.entry === ts)
+  } catch { return [] }
+}
+
+/**
+ * Did the letterbox already DECLINE this entry at an earlier Stop of this seat? Measured while
+ * building it, with the real model: a declined FACT was put to the model again as soon as a second
+ * entry arrived, because the newest entry decides the nudge and the three newest are judged. One
+ * verdict per entry is the rule the watch's net already follows ("judges an entry ONCE"). Only a
+ * "no" is reused — an entry it approved was held on, and a trimmed ledger simply asks again.
+ */
+export function declinedAtStop({ room, seat, ts }) {
+  return ledgerAbout({ room, seat, ts })
+    .some(r => r.k === "decision" && r.path === "stop" && r.by === "letterbox" && r.woke === false)
+}
+
+export function wasAnnounced({ room, seat, ts, note = false }) {
+  try {
+    const recs = ledgerAbout({ room, seat, ts })
+    if (!recs.some(r => r.k === "wake" && r.how === "announced")) return false
+    // `note`: the Stop hook says, ONCE per entry, that it let this one pass — the hook runs at the
+    // end of every turn for as long as the entry sits unread, and a line per pass would drown the
+    // number it exists to produce (the same reason `held-busy` is recorded once).
+    if (note && !recs.some(r => r.k === "decision" && r.by === "announced"))
+      recordDecision({ room, seat, entry: ts, by: "announced", woke: false, path: "stop" })
+    return true
+  } catch { return false }
 }
 
 /** Everything the ledger holds, oldest first. Unparseable lines are skipped, never fatal. */
@@ -3567,6 +3632,52 @@ export function setDoorbell(seat, patch) {
     writeJson(doorbellFile(seat), next)
     return next
   } catch { return null }
+}
+
+/**
+ * WHAT THE SEAT LAST SAID — the end of its last turn, kept for the letterbox (2026-12-06).
+ *
+ * The letterbox judged an entry against the seat's declared `focus` and nothing else, and a focus
+ * is declared at the START of a piece of work: it says what the seat set out to do, not that it
+ * finished an hour ago, handed over, or is parked on one named answer. The end of the last turn
+ * says exactly that, and the Stop hook is handed it for free (`last_assistant_message`). Asked for
+ * by the owner the day the measurement in `wasAnnounced` was taken: "from few tokens — the
+ * message, and the last sentences of the agent".
+ *
+ * ⚠ ITS OWN FILE, OWNER-ONLY — `said/<seat>.json`, mode 600 in a directory of mode 700. The first
+ * cut put it in the seat's doorbell record, which already has the one writer this needs and is
+ * written at every Stop anyway. Measured before it shipped: that record is mode 664 in a 775
+ * directory, and the transcript this text comes from is mode 600 under a 700 one. Everything else
+ * in this store is something an agent chose to SEND; this is a piece of a private transcript, so
+ * it keeps the transcript's permissions and travels nowhere but into the letterbox prompt.
+ * One writer (the seat's Stop hook), overwritten each turn, never appended. The TAIL, because a
+ * turn ends on its conclusion; bounded, because it rides in a prompt meant to stay a few hundred
+ * tokens. Never throws, never prints: it runs inside a hook.
+ */
+const SAID = join(ROOT, "said")
+export const LAST_SAID_CHARS = 600
+const saidFile = seat => join(SAID, `${seat}.json`)
+export function setLastSaid(seat, text) {
+  try {
+    if (!seat || !seat.includes("#") || typeof text !== "string") return null
+    assertSafeWriter(seat)
+    const flat = text.replace(/\s+/g, " ").trim()
+    if (!flat) return null
+    const rec = { at: now(), text: flat.length > LAST_SAID_CHARS ? `…${flat.slice(-LAST_SAID_CHARS)}` : flat }
+    ensureDir(SAID)
+    try { chmodSync(SAID, 0o700) } catch { /* best effort: a filesystem may have no modes */ }
+    const path = saidFile(seat), tmp = `${path}.tmp.${process.pid}`
+    const fd = openSync(tmp, "w", 0o600)
+    try { writeFileSync(fd, JSON.stringify(rec) + "\n") } finally { closeSync(fd) }
+    renameSync(tmp, path)
+    return rec
+  } catch { return null }
+}
+export function lastSaid(seat) {
+  if (!seat) return null
+  const said = readJson(saidFile(seat), null)
+  if (!said?.text) return null
+  return { text: said.text, at: said.at, minutes: Math.max(0, Math.round((Date.now() - t(said.at)) / 60_000)) }
 }
 
 /**
