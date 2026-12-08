@@ -158,7 +158,12 @@ const firstSendPositional = argv => {
   }
   return undefined
 }
-const lead = cmd === "send" ? firstSendPositional(rest) : rest[0]
+// ⚠ `install` takes flags with no room at all, and this guard refused them in front: `sac install
+// --dry-run` never ran (reported 2026-12-07), although the usage line offers it.
+const INSTALL_FLAGS = ["--dry-run", "--replace", "--rewrite"]
+const lead = cmd === "send" ? firstSendPositional(rest)
+  : cmd === "install" ? rest.find(a => !INSTALL_FLAGS.includes(a))
+  : rest[0]
 if (ROOM_FIRST.has(cmd) && lead?.startsWith("-") &&
     !((cmd === "inbox" || cmd === "peek") && lead === "--mine")) {
   const own = cmd === "send"
@@ -209,8 +214,7 @@ const takeFlag = (argv, name) => {
 }
 
 /** set-core's config directory, resolved the way set-core resolves its project registry. */
-const setCoreConfigDir = () => process.env.SET_CONFIG_DIR ||
-  join(process.env.XDG_CONFIG_HOME || join(process.env.HOME || homedir(), ".config"), "set-core")
+const { setCoreConfigDir } = store
 
 /**
  * DECLARE `sac doctor` TO set-doctor (2026-11-23, asked for by set-core: change
@@ -1236,10 +1240,6 @@ try {
       const asJson = r1.includes("--json")
       const re = glob ? new RegExp(`^${glob.split("*").map(x => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`) : null
       const reg = JSON.parse(readFileSync(join(store.ROOT, "registry.json"), "utf8"))
-      // A project that only ever reached the bus through the CLI or MCP has no path on record; set-core's
-      // project list (optional, read-only — like the Fleet roster) can still say where it lives.
-      let known = {}
-      try { known = JSON.parse(readFileSync(join(setCoreConfigDir(), "projects.json"), "utf8")).projects || {} } catch { }
       const report = []
       // ⚠ ONE `store.agents()` for the whole report, never one per project — B-304, 2026-12-03.
       // It builds every seat of every project (focus, presence, liveness, mtimes), and inside this
@@ -1249,7 +1249,9 @@ try {
       for (const a0 of Object.values(reg.agents || {})) {
         if (!a0?.agent || a0.agent.includes("@")) continue
         if (re && !re.test(a0.agent)) continue
-        const a = { ...a0, project: a0.project || known[a0.agent]?.path || null }
+        // The row is not trusted over the tree (B-368): it may name a deleted copy, or nothing at all
+        // for a project that only ever reached the bus through the CLI or MCP.
+        const a = { ...a0, project: store.projectTree(a0.agent, a0.project) }
         if (!a.project) { report.push({ project: a.agent, path: null, hooks: Object.fromEntries(store.HOOK_NAMES.map(n => [n, []])),
           beat: null, live: [], rooms: [], lastRead: {}, waiting: {}, ringable: {}, verdict: "off",
           problems: ["no path on record — its settings cannot be checked"] }); continue }
@@ -1270,6 +1272,7 @@ try {
           } catch { /* a room it may not read is not one it is waiting in */ }
         }
         const problems = []
+        if (!existsSync(a.project)) problems.push("the recorded path does not exist — the next session of the project corrects it")
         if (!wiring.length) problems.push("no bus hook — not in .claude/settings*.json, not in an installed plugin: OFF the bus")
         for (const n of store.HOOK_NAMES) {
           const w = by(n).filter(x => !x.plugin)

@@ -9,7 +9,7 @@
 import { mkdirSync, readdirSync, readFileSync, writeFileSync, appendFileSync, unlinkSync,
          existsSync, renameSync, openSync, fsyncSync, closeSync, statSync, chmodSync } from "node:fs"
 import { join, dirname, resolve } from "node:path"
-import { homedir, hostname } from "node:os"
+import { homedir, hostname, tmpdir } from "node:os"
 import { fileURLToPath } from "node:url"
 // Only for the non-Linux branch of `parentOf` — everything else here stays dependency-free and
 // synchronous, because hooks and cron call it where there is no node_modules and no event loop.
@@ -1009,6 +1009,37 @@ export function registeredAgent(session) {
   return null
 }
 
+/** set-core's config directory. Its `projects.json` is OPTIONAL and read-only here, like the Fleet roster. */
+export const setCoreConfigDir = () => process.env.SET_CONFIG_DIR ||
+  join(process.env.XDG_CONFIG_HOME || join(process.env.HOME || homedir(), ".config"), "set-core")
+
+const isDir = path => { try { return statSync(path).isDirectory() } catch { return false } }
+const isThrowaway = path => [tmpdir(), "/tmp", "/var/tmp"].some(t => resolve(path).startsWith(resolve(t) + "/"))
+
+/**
+ * WHICH DIRECTORY IS THIS AGENT'S PROJECT — not "the one the last session started in".
+ *
+ * ⚠ Measured 2026-12-08 (set-core B-368): `register` let every check-in replace the path, so a
+ * session started in a scratch copy of a tree took the row over. The copy was deleted, `sac doctor`
+ * read the project as OFF the bus, and `set-fleet-ask` refused to reach it. 68 of 228 rows named a
+ * missing path the day before.
+ *
+ * In order: the tree set-core's project list names, if it is there; otherwise the recorded path
+ * stays, and `incoming` replaces it only when the record is plainly worse — gone, a temporary
+ * directory against one that is not, or without bus hooks against one that has them (which is also
+ * how a moved project is picked up while its old directory is still lying around).
+ * Without `incoming` this only READS: where is the project, given what the row says.
+ */
+export function projectTree(agent, recorded, incoming) {
+  const listed = readJson(join(setCoreConfigDir(), "projects.json"), null)?.projects?.[agent]?.path
+  if (listed && isDir(listed)) return listed
+  if (!incoming || incoming === recorded) return recorded ?? null
+  if (!recorded || !isDir(recorded)) return incoming
+  if (!isDir(incoming)) return recorded
+  if (isThrowaway(recorded) !== isThrowaway(incoming)) return isThrowaway(recorded) ? incoming : recorded
+  return !hookWiring(recorded).length && hookWiring(incoming).length ? incoming : recorded
+}
+
 /**
  * An agent checking in. Idempotent: the same name is updated, not duplicated.
  *
@@ -1055,7 +1086,7 @@ export function register({ agent, project, session, room, pid = process.pid, wri
   reg.agents[agent] = {
     ...prev,
     agent,
-    project: project ?? prev.project ?? null,
+    project: project ? projectTree(agent, prev.project, project) : prev.project ?? null,
     session: session ?? prev.session ?? null,
     host: hostname(),
     rooms: [...new Set([...(prev.rooms || []), ...(joining ? [joining] : [])])],
